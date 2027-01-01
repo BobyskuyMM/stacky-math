@@ -386,6 +386,15 @@ main {
 #menu > button { justify-content: flex-start; padding: 0 12px; white-space: normal; text-align: left; }
 #menu .menu-row { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 12px; }
 #menu .sizes button { min-width: 52px; min-height: 44px; padding: 0; background: var(--soft); }
+#version { padding: 10px 12px 4px; color: var(--muted); font-size: 14px; }
+#open-menu { position: relative; }
+#open-menu.update::after { content: ""; position: absolute; top: 5px; right: 5px; width: 11px; height: 11px; border-radius: 50%; background: var(--yellow); }
+#notice { max-width: 460px; }
+#notice p { font-size: 17px; font-weight: 400; }
+#notice button { min-height: 56px; white-space: normal; background: var(--soft); }
+#notice #notice-close { background: var(--desk); color: #fff; }
+#notice-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 14px; }
+#notice-actions:empty { display: none; }
 #level .choice { justify-content: flex-end; }
 #level .choice span { flex: 1 1 160px; }
 

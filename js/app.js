@@ -29,7 +29,7 @@
   var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
   var backTo = 'paper'; // view under the table
   var stepsChoice = ''; // the same as in STEPS_KEY, if the storage is switched off
-  var panel = '';       // open small window: 'menu', 'level', 'keys' or ''
+  var panel = '';       // open small window: 'menu', 'level', 'keys', 'notice' or ''
   var stepsPlace = 'side'; // where the list of steps opens: 'side', 'below' or 'cover' the paper
   var stepsCover = false;  // is it open in place 'cover'? There it is closed by the next key
   var knownExample = load(EXAMPLE_KEY); // what the storage is known to hold
@@ -84,11 +84,18 @@
     }
   }
 
+  // Ukrainian: 1, 21 аркуш; 2, 24 аркуші; 5, 12, 30 аркушів.
+  function wordForm(number) {
+    var ones = number % 10;
+    if (number % 100 > 10 && number % 100 < 20) return 2;
+    return ones === 1 ? 0 : ones > 1 && ones < 5 ? 1 : 2;
+  }
+
   // {name} is replaced by the value, {name:one|few|many} by the form of a word for that number.
   function fill(text, values) {
     return text.replace(/\{(\w+)(?::([^}]*))?\}/g, function (_, name, forms) {
       var value = values[name];
-      return forms ? forms.split('|')[value === 1 ? 0 : value > 1 && value < 5 ? 1 : 2] : value;
+      return forms ? forms.split('|')[wordForm(value)] : value;
     });
   }
 
@@ -201,7 +208,7 @@
     $('comma').disabled = !extras.includes('comma');
   }
 
-  // ---- Small windows: the menu, the level, the list of keys ----
+  // ---- Small windows: the menu, the level, the list of keys, messages ----
 
   function openPanel(name) {
     closeConfirm();
@@ -966,6 +973,198 @@
     ask(fill(T.confirmClose, { number: S.currentPage(book).number }), closePage);
   }
 
+  // ---- Backup file and updates ----
+
+  // A message in the middle. text: [title, text under it]; actions: [{ text, run }] stand after the
+  // button that only closes it. Like in `ask`, they do nothing at first.
+  function notify(text, actions) {
+    if (view === 'table') toggleTable(); // it would cover the message
+    openPanel('notice');
+    askedAt = Date.now();
+    $('notice-text').textContent = text[0];
+    $('notice-note').textContent = text[1];
+    $('notice-close').textContent = actions ? T.cancel : T.understood;
+    $('notice-actions').textContent = '';
+    (actions || []).forEach(function (action) {
+      addButton($('notice-actions'), action.text, '', function () {
+        if (Date.now() - askedAt < 400) return;
+        closePanel();
+        action.run();
+      });
+    });
+    $('notice-close').focus();
+  }
+
+  // All pages that are here, also saved ones for which the list had no room.
+  function pagesHere() {
+    var listed = book.pages.map(function (page) { return page.number; });
+    return book.pages.concat(storedPages().filter(function (number) { return !listed.includes(number); })
+      .map(function (number) { return { number: number, sheet: S.parse(loadPage(number)) }; }));
+  }
+
+  function backupText() {
+    return StackyBackup.create({
+      version: StackyVersion.number, pages: book.pages, current: S.currentPage(book).number,
+      example: L.serialize(session, settings), scale: scale, steps: load(STEPS_KEY) || stepsChoice
+    });
+  }
+
+  // From the memory, not the storage: this also works when the browser cannot save.
+  function saveBackup() {
+    closePanel();
+    refreshExample();
+    if (isStale()) refreshFromStorage();
+    var now = new Date();
+    var date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(function (part) {
+      return String(part).padStart(2, '0');
+    }).join('-');
+    var file = new File([backupText()], 'stacky-math-' + date + '.json', { type: 'application/json' });
+    // On an iPad an app from the home screen has no downloads; there the file goes through "Share".
+    if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).catch(function (error) {
+        if (error.name !== 'AbortError') download(file);
+      });
+    } else {
+      download(file);
+    }
+  }
+
+  function download(file) {
+    var link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 60000);
+  }
+
+  function readBackup(file) {
+    if (file.size > StackyBackup.MAX_SIZE) return notify(T.backup.foreign);
+    file.text().then(openBackup, function () { notify(T.backup.unreadable); });
+  }
+
+  // Replaces what is here only if nothing would be lost; otherwise asks.
+  function openBackup(text) {
+    var data = StackyBackup.read(text);
+    if (data.error) return notify(T.backup[data.error]);
+    refreshExample();
+    if (isStale()) refreshFromStorage();
+    var seen = backupText();
+    var change = StackyBackup.compare(data, { pages: pagesHere(), session: session });
+    var sameExample = L.serialize(data.example.session, data.example.settings) === L.serialize(session, settings);
+    if (!change.sheets && !change.unsolved) return replaceAll(data);
+    if (!change.add.length && (sameExample || !L.hasWork(data.example.session))) return notify(T.backup.same);
+
+    // Another window may have written something while the question was open: then ask again.
+    function unlessChanged(action) {
+      return function () {
+        refreshExample();
+        if (isStale()) refreshFromStorage();
+        if (backupText() === seen) action();
+        else openBackup(text);
+      };
+    }
+    var note = (change.sheets ? fill(T.backupHere.sheets, { count: change.sheets }) : '') +
+      (change.unsolved ? fill(T.backupHere.example, { equation: equation(session.problem) }) : '');
+    var actions = [];
+    var add = unlessChanged(function () { addFromBackup(data, change); });
+    if (change.add.length && change.fits) {
+      note += fill(T.backupAddNote, { count: change.add.length });
+      actions.push({ text: T.backupAdd, run: add });
+    } else if (change.add.length) {
+      note += fill(T.backupFullNote, { max: S.MAX_PAGES });
+    } else if (change.addExample) {
+      note += T.backupExampleNote;
+      actions.push({ text: T.backupExample, run: add });
+    }
+    actions.push({ text: T.backupReplace, run: unlessChanged(function () { replaceAll(data); }) });
+    notify([T.backupAsk, (note + T.backupReplaceNote).trim()], actions);
+  }
+
+  // changes: { key: text, or null to remove }. Writes all of them or none.
+  function saveAll(changes) {
+    var keys = Object.keys(changes);
+    var before = {};
+    keys.forEach(function (key) { before[key] = load(key); });
+    function write(texts) {
+      // Removing first makes room, also for putting everything back.
+      keys.forEach(function (key) { forget(key); });
+      return keys.every(function (key) { return texts[key] === null || save(key, texts[key]); });
+    }
+    if (write(changes)) return true;
+    write(before);
+    return false;
+  }
+
+  function addFromBackup(data, change) {
+    var changes = {};
+    change.add.forEach(function (page) { changes[PAGE_KEY + page.number] = S.serialize(page.sheet); });
+    var numbers = book.pages.concat(change.add).map(function (page) { return page.number; });
+    var first = change.add.length ? change.add[0].number : 0;
+    if (first) changes[BOOK_KEY] = JSON.stringify({ numbers: numbers, current: first });
+    if (change.addExample) changes[EXAMPLE_KEY] = L.serialize(data.example.session, data.example.settings);
+    if (!saveAll(changes)) return notify(T.backup.noRoom);
+    refreshExample();
+    refreshBook(); // keeps the undo history of the pages that are here
+    if (!first) {
+      show('paper');
+      return notify(T.backup.addedExample);
+    }
+    S.openPage(book, book.pages.findIndex(function (page) { return page.number === first; }));
+    show('sheet');
+    notify([T.backup.added[0], fill(T.backup.added[1], { count: change.add.length })]);
+  }
+
+  function replaceAll(data) {
+    var changes = {};
+    pagesHere().forEach(function (page) { changes[PAGE_KEY + page.number] = null; });
+    data.pages.forEach(function (page) { changes[PAGE_KEY + page.number] = S.serialize(page.sheet); });
+    changes[BOOK_KEY] = JSON.stringify({
+      numbers: data.pages.map(function (page) { return page.number; }), current: data.current
+    });
+    changes[EXAMPLE_KEY] = L.serialize(data.example.session, data.example.settings);
+    if (SCALES.includes(data.scale)) changes[SCALE_KEY] = String(data.scale);
+    changes[STEPS_KEY] = data.steps;
+    if (!saveAll(changes)) return notify(T.backup.noRoom);
+    book = S.parseBook(load(BOOK_KEY), loadPage, storedPages());
+    refreshExample();
+    scale = loadScale();
+    stepsChoice = '';
+    updateScaleButtons();
+    show(pageView() === 'own' ? 'paper' : pageView());
+    notify(T.backup.done);
+  }
+
+  function updateProgram() {
+    closePanel();
+    savePage();
+    if (!saveExample() || book.pages.some(S.isUnsaved)) return notify(T.updateUnsaved);
+    StackyOffline.update(function () { notify(T.updateBusy); });
+  }
+
+  function buildBackup() {
+    onTap('menu-save', saveBackup);
+    onTap('menu-open', function () {
+      closePanel();
+      $('backup-file').value = ''; // or choosing the same file again would do nothing
+      $('backup-file').click();
+    });
+    $('backup-file').addEventListener('change', function () {
+      if (this.files[0]) readBackup(this.files[0]);
+    });
+    onTap('notice-close', closePanel);
+    onTap('menu-update', updateProgram);
+
+    function showVersion(offline) {
+      var version = StackyVersion.number + ' (' + (StackyVersion.build || T.versionLocal) + ')';
+      $('version').textContent = fill(T.version, { version: version }) + (offline.ready ? '. ' + T.versionOffline : '');
+      $('menu-update').hidden = !offline.waiting;
+      $('open-menu').classList.toggle('update', offline.waiting);
+      $('open-menu').setAttribute('aria-label', offline.waiting ? T.updateReady : T.more);
+    }
+    showVersion({ ready: false, waiting: false });
+    StackyOffline.start(StackyVersion, showVersion);
+  }
+
   // ---- Printing ----
   // Prints the work as it was written. What the check has found, hints and colours stay on the
   // screen: on paper the teacher marks it.
@@ -1463,6 +1662,7 @@
   buildSettings();
   buildPrint();
   buildPanels();
+  buildBackup();
   // After a reload the child finds everything as it was.
   saveExample(); // a new example, if there was none
   status = checkStatus();

@@ -29,9 +29,17 @@ jobs:
       group: pages
     steps:
       - uses: actions/checkout@v4
-      # Pages serves the gh-pages branch. Only what the app needs; add new top-level app files here.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Pages serves the gh-pages branch. tools/publish.js lists what the app needs and stamps the version.
       - run: |
-          tree=$(git ls-tree HEAD .nojekyll LICENSE index.html css js | git mktree)
+          site="$RUNNER_TEMP/site"
+          node tools/publish.js "${GITHUB_SHA::7}" "$site"
+          export GIT_DIR="$GITHUB_WORKSPACE/.git" GIT_WORK_TREE="$site" GIT_INDEX_FILE="$RUNNER_TEMP/site-index"
+          cd "$site"
+          git add --all --force .
+          tree=$(git write-tree)
           export GIT_AUTHOR_NAME=github-actions GIT_AUTHOR_EMAIL=41898282+github-actions[bot]@users.noreply.github.com
           export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
           commit=$(git commit-tree "$tree" -m "Publish site from ${GITHUB_SHA}")
