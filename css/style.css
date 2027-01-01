@@ -84,7 +84,8 @@ button {
   cursor: pointer;
   touch-action: manipulation; /* no double-tap zoom; pinch zoom still works */
 }
-button:disabled { opacity: .5; cursor: default; }
+/* A tap on a disabled button goes to its container, which keeps the focus in the work (keepFocus in app.js). */
+button:disabled { opacity: .5; cursor: default; pointer-events: none; }
 :focus-visible { outline: 3px solid var(--pen); outline-offset: 2px; }
 :is(header, #side, .pad) :focus-visible { outline-color: var(--yellow); }
 
@@ -665,3 +666,6 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   #print .left { left: -1px; width: 0; border-left-width: .6mm; }
   #print .right { right: -1px; width: 0; border-right-width: .6mm; }
 }
+
+/* No double-tap zoom anywhere: a tap on a disabled button lands on its container. Pinch zoom still works. */
+html { touch-action: manipulation; }

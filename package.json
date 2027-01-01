@@ -1,0 +1,13 @@
+{
+  "name": "stacky-math-tests",
+  "private": true,
+  "description": "Only for the browser tests. The app and `node --test` need no packages.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "test:browser": "playwright test -c e2e/playwright.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

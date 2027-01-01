@@ -36,6 +36,12 @@ test('everything the page, the styles and the manifest refer to works offline', 
   for (const file of ['index.html', ...links, ...fonts, ...icons]) assert.ok(files[file], file);
 });
 
+test('only the app is published, nothing from the tests and tools', (t) => {
+  const { site } = published(t);
+  assert.deepEqual(fs.readdirSync(site).sort(),
+    ['.nojekyll', 'LICENSE', 'css', 'icons', 'index.html', 'js', 'manifest.webmanifest', 'sw.js']);
+});
+
 test('a folder that is not empty is refused', (t) => {
   const { site } = published(t);
   assert.throws(() => publish('abc1234', site), /not empty/);

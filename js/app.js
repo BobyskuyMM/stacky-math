@@ -1578,6 +1578,14 @@
     $(id).addEventListener('mousedown', function (event) { event.preventDefault(); });
   }
 
+  // After a tap or click on any button of the page the next key writes, wherever the focus was before.
+  // Pressed with the keyboard (detail is 0), a button keeps the focus while it can be pressed again.
+  function returnFocus(event) {
+    var button = event.target.closest('header button, main button');
+    if (!button || openWindow() || document.activeElement === workArea()) return;
+    if (event.detail || button.disabled) focusView();
+  }
+
   function buildPad() {
     '1234567890'.split('').forEach(function (digit) {
       var button = addButton($('pad'), digit, '', function () { act('digit', digit); });
@@ -1834,6 +1842,8 @@
       if (!panel) focusView();
     }
     updateScaleButtons();
+    keepFocus('label');
+    document.addEventListener('click', returnFocus); // after the actions of the buttons
   }
 
   function translatePage() {
