@@ -26,6 +26,8 @@
     <div id="level" role="group" data-t-label="level" hidden>
       <div class="choice" id="choice-digits" role="group" aria-labelledby="digits-label"><span id="digits-label"></span></div>
       <div class="choice" id="choice-second" role="group" data-t-label="digitsSecond"><span data-t="digitsSecond"></span></div>
+      <div class="choice" id="choice-decimals" role="group" aria-labelledby="decimals-label"><span id="decimals-label"></span></div>
+      <div class="choice" id="choice-secondDecimal" role="group" data-t-label="secondNumber"><span data-t="secondNumber"></span></div>
       <div class="choice" id="choice-regroup" role="group" data-t-label="regroup"><span data-t="regroup"></span></div>
       <div class="choice" id="choice-remainder" role="group" data-t-label="remainder"><span data-t="remainder"></span></div>
       <p data-t="keysHelp"></p>
@@ -45,6 +47,7 @@
           <div class="choice signs" id="own-op" role="group" data-t-label="operation"></div>
           <button type="button" id="own-b" class="number" tabindex="-1"></button>
         </div>
+        <div class="choice" id="own-places" role="group" data-t-label="ownPlaces"><span data-t="ownPlaces"></span></div>
         <button type="button" id="own-back" data-t="ownBack"></button>
       </div>
       <div id="table" class="paper" hidden>
@@ -59,11 +62,11 @@
         <div id="sheet-paper" class="paper">
           <div id="sheet-grid" class="grid" role="grid" tabindex="0" data-t-label="sheet"></div>
         </div>
-        <div id="confirm" role="alertdialog" aria-labelledby="confirm-text" hidden>
-          <p id="confirm-text"></p>
-          <button type="button" id="confirm-no" data-t="confirmNo"></button>
-          <button type="button" id="confirm-yes" data-t="confirmYes"></button>
-        </div>
+      </div>
+      <div id="confirm" role="alertdialog" aria-labelledby="confirm-text" hidden>
+        <p id="confirm-text"></p>
+        <button type="button" id="confirm-no" data-t="confirmNo"></button>
+        <button type="button" id="confirm-yes" data-t="confirmYes"></button>
       </div>
     </div>
     <div id="message">
@@ -71,6 +74,7 @@
       <p id="status" role="status"></p>
     </div>
     <div id="pad" role="group" data-t-label="pad">
+      <button type="button" id="comma" class="digit" data-t-label="comma">,</button>
       <button type="button" id="dot" class="digit" data-t-label="dot">•</button>
       <button type="button" id="erase" data-t="erase"></button>
       <button type="button" id="check"></button>

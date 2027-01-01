@@ -81,6 +81,17 @@ var StackyPaper = (function () {
     square.appendChild(line);
   }
 
+  // A comma on the right edge of the square; it takes no square of its own. `mark` is a CSS class.
+  function setComma(square, on, mark) {
+    var comma = square.querySelector('.comma');
+    if (comma) comma.remove();
+    if (!on) return;
+    comma = document.createElement('i');
+    comma.className = 'comma ' + (mark || '');
+    comma.textContent = ',';
+    square.appendChild(comma);
+  }
+
   function clearLines(square) {
     square.querySelectorAll('.line').forEach(function (line) { line.remove(); });
   }
@@ -99,6 +110,6 @@ var StackyPaper = (function () {
 
   return {
     createSquare: createSquare, draw: draw, setText: setText,
-    addLine: addLine, clearLines: clearLines, reveal: reveal
+    addLine: addLine, clearLines: clearLines, setComma: setComma, reveal: reveal
   };
 })();

@@ -431,3 +431,64 @@ test('refreshing keeps undo of unchanged pages and everything unsaved', () => {
   S.refreshBook(book, null, () => null, []);
   assert.deepEqual(book.pages.map((p) => p.number), [1, 2, 3]);
 });
+
+test('a comma stands between two squares and takes none', () => {
+  const s = at(4, 1);
+  writeAll(s, '3,25');
+  assert.equal(row(s, 1, 4, 7), '325_');
+  assert.deepEqual(s.cells['4,1'], { text: '3', comma: true });
+  const answer = at(6, 1); // the same number written from right to left
+  S.toggleDirection(answer);
+  writeAll(answer, '52,3');
+  assert.deepEqual(answer.cells, s.cells);
+});
+
+test('a comma goes after a chosen digit, pressed again it disappears', () => {
+  const s = at(4, 1);
+  writeAll(s, '325');
+  S.select(s, 4, 1);
+  writeAll(s, ',');
+  assert.equal(s.cells['4,1'].comma, true);
+  assert.equal(s.x, 4);
+  writeAll(s, ',');
+  assert.deepEqual(s.cells['4,1'], { text: '3' });
+  S.undo(s);
+  assert.equal(s.cells['4,1'].comma, true);
+});
+
+test('backspace takes back digits and the comma in the order they were written', () => {
+  for (const rtl of [false, true]) {
+    const s = at(6, 1);
+    if (rtl) S.toggleDirection(s);
+    const states = [];
+    for (const symbol of '3,25') {
+      states.push(s.cells);
+      writeAll(s, symbol);
+    }
+    while (states.length) {
+      S.backspace(s);
+      assert.deepEqual(s.cells, states.pop());
+    }
+    assert.equal(s.x, 6);
+  }
+});
+
+test('at the edges of the page', () => {
+  const left = at(0, 1);
+  assert.equal(S.write(left, ','), false);
+  const right = at(S.COLS - 1, 1);
+  writeAll(right, '5,');
+  assert.deepEqual(right.cells[`${S.COLS - 1},1`], { text: '5', comma: true });
+});
+
+test('commas are saved, and old sheets with a comma in its own square still load', () => {
+  const s = at(4, 1);
+  writeAll(s, '3,2');
+  assert.deepEqual(S.parse(S.serialize(s)).cells, s.cells);
+  const old = { '4,1': { text: '3' }, '5,1': { text: ',' }, '6,1': { text: '2' } };
+  assert.deepEqual(S.parse(JSON.stringify({ cells: old, x: 7, y: 1, rtl: false })).cells, old);
+  S.erase(s);
+  S.select(s, 4, 1);
+  S.erase(s);
+  assert.deepEqual(Object.keys(s.cells), ['5,1']);
+});

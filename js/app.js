@@ -37,6 +37,7 @@
   var sheetSquares = {}; // "x,y" -> element of the blank sheet
   var sheetDrawn = {};   // "x,y" -> cell as it is on the screen
   var onConfirm = null;  // what to do after "yes"
+  var askedAt = 0;
 
   // Storage can be switched off or full: then everything works until the page is closed.
   function load(key) {
@@ -78,6 +79,7 @@
     var text = problem.a + ' ' + LINE_SIGNS[problem.op] + ' ' + problem.b;
     if (!solved) return text;
     text += ' = ' + problem.answer;
+    if (problem.endless) return fill(T.endless, { equation: text });
     return problem.remainder
       ? fill(T.withRemainder, { equation: text, remainder: problem.remainder }) : text;
   }
@@ -133,9 +135,11 @@
     $('status').classList.toggle('good', view === 'paper' && session.solved);
   }
 
-  function setPad(mainLabel, digitsOn, dotOn) {
+  // extra: 'dot', 'comma' or '' - the button next to the digits.
+  function setPad(mainLabel, digitsOn, extra) {
     $('check').textContent = mainLabel;
-    $('dot').hidden = !dotOn;
+    $('dot').hidden = extra !== 'dot';
+    $('comma').hidden = extra !== 'comma';
     $('pad').querySelectorAll('.digit, #erase').forEach(function (button) { button.disabled = !digitsOn; });
   }
 
@@ -165,6 +169,7 @@
       square.id = 'cell-' + key;
       square.classList.add('editable', cell.kind);
       square.addEventListener('click', function () {
+        closeConfirm();
         if (session.solved || tookOver()) return;
         L.select(session, key);
         render();
@@ -198,6 +203,7 @@
     session = saved.session;
     settings = saved.settings;
     status = checkStatus();
+    closeConfirm(); // the question may be about the example that was here
     updateSettings();
     if (view === 'paper') drawView();
   }
@@ -219,16 +225,21 @@
   function hint() {
     var problem = session.problem;
     var cell = problem.cells[session.active];
-    var done = session.values[session.active] && problem.steps.every(function (key) {
-      return session.values[key] || problem.cells[key].optional;
-    });
-    return done ? T.hintDone : fill(T.hints[cell.kind], { place: T.places[cell.place] });
+    if (L.needsComma(session)) return problem.op === '*' ? T.hintProductComma : T.hintQuotientComma;
+    if (session.values[session.active] && L.isWritten(session)) return T.hintDone;
+    if (problem.moved && session.active === problem.steps[0]) {
+      return fill(T.hintMoved, { before: equation(problem), after: equation(Object.assign({}, problem, problem.moved)) });
+    }
+    return fill(T.hints[cell.kind], { place: placeName(cell.place) });
   }
 
-  function cellLabel(cell, shown, wrong) {
+  function placeName(place) { return place < 0 ? T.decimalPlaces[-place - 1] : T.places[place]; }
+
+  function cellLabel(cell, shown, comma, wrong) {
     var inColumns = session.problem.op !== ':';
-    return (inColumns ? [T.places[cell.place]] : [])
-      .concat(T.cellKinds[cell.kind], shown || T.cellEmpty, wrong ? T.cellWrong : []).join(', ');
+    return (inColumns ? [placeName(cell.place)] : [])
+      .concat(T.cellKinds[cell.kind], shown || T.cellEmpty, comma ? T.cellComma : [], wrong ? T.cellWrong : [])
+      .join(', ');
   }
 
   function render(newStatus) {
@@ -249,15 +260,34 @@
       P.setText(square, shown);
       square.classList.toggle('active', key === session.active && !session.solved);
       square.classList.toggle('wrong', wrong);
-      square.classList.toggle('faded', session.solved && cell.optional && value === '0');
-      square.setAttribute('aria-label', cellLabel(cell, shown, wrong));
+      square.classList.toggle('faded', session.solved && cell.optional && value === '0' &&
+        cell.kind !== 'appended');
+      var comma = session.comma === key;
+      P.setComma(square, comma, session.commaWrong ? 'misplaced' : '');
+      square.setAttribute('aria-label', cellLabel(cell, shown, comma, wrong || (comma && session.commaWrong)));
+    });
+    problem.commas.forEach(function (comma) {
+      P.setComma(squares[comma.x + ',' + comma.y], isPrinted(comma), session.solved && comma.extra ? 'extra' : '');
     });
     $('grid').classList.toggle('solved', session.solved);
     $('grid').setAttribute('aria-activedescendant', 'cell-' + session.active);
-    var lost = !saveExample() && Object.keys(session.values).length > 0;
+    var lost = !saveExample() && L.hasWork(session);
     setMessage(hint(), status || (lost ? T.notSaved : ''));
-    setPad(session.solved ? T.next : T.check, true, problem.op === '-');
+    setPad(session.solved ? T.next : T.check, true, problem.op === '-' ? 'dot' : problem.comma ? 'comma' : '');
     P.reveal($('paper'), squares[active.x + ',' + active.y]);
+  }
+
+  // Some commas belong to a zero that the pupil may add.
+  function isPrinted(comma) { return !comma.with || Boolean(session.values[comma.with]); }
+
+  // Runs the action that puts another example in place of this one. Asks first if something has
+  // been written and not solved yet. fromPanel: the level panel was under the finger.
+  function replaceExample(action, fromPanel) {
+    closeConfirm();
+    if (tookOver()) return;
+    if (!L.hasWork(session)) return action();
+    closeLevel();
+    ask(fill(T.confirmReplace, { equation: equation(session.problem) }), action, fromPanel);
   }
 
   function start(problem) {
@@ -277,8 +307,16 @@
   function typeInput(input) {
     if (session.solved || tookOver()) return;
     var accepted = L.type(session, input);
-    var inBorrowCell = session.problem.cells[session.active].kind === 'borrow';
-    render(!accepted && inBorrowCell ? T.borrowOnlyDot : '');
+    render(accepted ? '' : refusal(input));
+  }
+
+  // Why the key did nothing.
+  function refusal(input) {
+    var problem = session.problem;
+    var isComma = input === ',' || input === '.';
+    if (isComma && problem.comma) return problem.op === '*' ? T.commaInAnswer : T.commaTooEarly;
+    if (isComma && L.isDecimal(problem)) return T.commaPrinted;
+    return problem.cells[session.active].kind === 'borrow' ? T.borrowOnlyDot : '';
   }
 
   function eraseWith(erase) {
@@ -290,14 +328,19 @@
   function checkOrNext() {
     if (session.solved) return startGenerated();
     if (tookOver()) return;
-    L.check(session);
-    render(checkStatus() || T.missing);
+    var result = L.check(session);
+    render(checkStatus() || (result.comma === 'missing' ? T.missingComma : T.missing));
   }
 
   // What the last check has found, also after a reload.
   function checkStatus() {
-    if (session.solved) return fill(T.solved, { equation: equation(session.problem, true) });
+    if (session.solved) {
+      return fill(T.solved, { equation: equation(session.problem, true) }).replace('\u2026.', '\u2026');
+    }
     var wrong = Object.keys(session.wrong).length;
+    if (session.commaWrong) {
+      return wrong ? T.wrongCommaToo : L.isWritten(session) ? T.wrongComma : T.wrongCommaMissing;
+    }
     return wrong ? (wrong === 1 ? T.wrongOne : T.wrongMany) : '';
   }
 
@@ -305,7 +348,7 @@
   // The numbers are not inputs on purpose: a tap must not open the system on-screen keyboard.
 
   function openOwn() {
-    own = { op: session.problem.op, texts: ['', ''], field: 0 };
+    own = { op: session.problem.op, texts: ['', ''], places: session.problem.places, field: 0 };
     show('own');
   }
 
@@ -313,6 +356,7 @@
     ['own-a', 'own-b'].forEach(function (id, i) {
       var selected = own.field === i;
       $(id).textContent = own.texts[i];
+      $(id).classList.toggle('long', own.texts[i].length > 8);
       $(id).classList.toggle('active', selected);
       $(id).setAttribute('aria-pressed', String(selected));
       $(id).setAttribute('aria-label', (i ? T.ownSecond : T.ownFirst) + ': ' + (own.texts[i] || T.cellEmpty));
@@ -320,14 +364,35 @@
     $('own-op').querySelectorAll('button').forEach(function (button) {
       button.setAttribute('aria-pressed', String(button.dataset.op === own.op));
     });
+    var decimal = ownIsDecimal();
+    var places = ownPlaces();
+    $('own-places').hidden = own.op !== ':';
+    $('own-places').querySelectorAll('button').forEach(function (button) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.places) === places));
+      button.disabled = decimal && button.dataset.places === '0';
+    });
     saveScreen();
     setMessage(T.ownHint, error);
-    setPad(T.show, true, false);
+    setPad(T.show, true, 'comma');
   }
 
-  function typeOwn(digit) {
-    var text = (own.texts[own.field] + digit).replace(/^0+(?=\d)/, '');
-    if (text.length > L.MAX_DIGITS) return renderOwn(T.ownErrors.tooLong);
+  // Numbers with a comma are never divided with a remainder, even "7,0" that reads as 7.
+  function ownIsDecimal() { return own.texts.join('').includes(','); }
+  function ownPlaces() { return own.places || (ownIsDecimal() ? L.DEFAULT_PLACES : 0); }
+
+  function typeOwn(input) {
+    var text = own.texts[own.field];
+    if (input === ',') {
+      if (text.includes(',')) return renderOwn('');
+      text = (text || '0') + ',';
+    } else {
+      text = (text + input).replace(/^0+(?=\d)/, '');
+    }
+    // The first number is typed before the operation is chosen, so its own limit is checked at the end.
+    var limit = own.field ? L.digitLimit(own.op, 1) : L.MAX_LENGTH;
+    if (text.replace(',', '').length > limit) {
+      return renderOwn(T.ownErrors.tooLong[own.op]);
+    }
     own.texts[own.field] = text;
     renderOwn('');
   }
@@ -350,12 +415,15 @@
 
   function submitOwn() {
     if (own.field === 0 && own.texts[0] && !own.texts[1]) return selectOwn(1);
-    var result = L.ownProblem(own.op, own.texts[0], own.texts[1]);
+    var result = L.ownProblem(own.op, own.texts[0], own.texts[1], ownPlaces());
+    if (result.error === 'tooLong') return renderOwn(T.ownErrors.tooLong[own.op]);
     if (result.error) return renderOwn(T.ownErrors[result.error]);
-    if (tookOver()) return;
-    settings.op = own.op; // "Next" continues with the same operation
-    updateSettings();
-    start(result.problem);
+    replaceExample(function () {
+      if (tookOver()) return;
+      settings.op = own.op; // "Next" continues with the same operation
+      updateSettings();
+      start(result.problem);
+    });
   }
 
   // ---- Multiplication table ----
@@ -405,7 +473,7 @@
     if (row && col) text = row + ' \u00d7 ' + col + ' = ' + row * col;
     else if (row || col) text = fill(T.tableLine, { number: row || col });
     setMessage(text, '');
-    setPad(T.close, false, false);
+    setPad(T.close, false, '');
     if (row || col) {
       $('table-grid').setAttribute('aria-activedescendant', 'table-' + row + '-' + col);
       P.reveal($('table'), table.squares[col + ',' + row]);
@@ -427,6 +495,7 @@
   function drawSheetCell(at, cell) {
     var square = sheetSquares[at];
     P.setText(square, cell ? cell.text || '' : '');
+    P.setComma(square, cell && cell.comma);
     P.clearLines(square);
     if (cell && cell.under) P.addLine(square, 'under');
     if (cell && cell.left) P.addLine(square, 'left');
@@ -449,11 +518,12 @@
       previous.removeAttribute('id');
     }
     var direction = sheet.rtl ? T.rightToLeft : T.leftToRight;
-    var text = (sheet.cells[sheet.x + ',' + sheet.y] || {}).text;
+    var cell = sheet.cells[sheet.x + ',' + sheet.y] || {};
+    var text = T.symbols[cell.text] || cell.text || T.cellEmpty;
     active.classList.add('active');
     active.id = 'sheet-active';
     active.setAttribute('aria-label', fill(T.sheetSquare, {
-      row: sheet.y + 1, col: sheet.x + 1, text: T.symbols[text] || text || T.cellEmpty
+      row: sheet.y + 1, col: sheet.x + 1, text: cell.comma ? text + ', ' + T.cellComma : text
     }));
     grid.setAttribute('aria-activedescendant', 'sheet-active');
     grid.classList.toggle('rtl', sheet.rtl);
@@ -516,10 +586,12 @@
     if (S.currentSheet(book).rtl !== rtl) onSheet(S.toggleDirection);
   }
 
-  // The question stands over the sheet, away from the button that opened it, so that a double tap
-  // cannot answer it. Any other action on the sheet closes it.
-  function ask(text, action) {
+  // The question stands over the work, away from the button that opened it, and "yes" does nothing
+  // at first, so that a double tap cannot answer it. Any other action closes the question.
+  function ask(text, action, fromPanel) {
     onConfirm = action;
+    askedAt = Date.now();
+    $('confirm').classList.toggle('aside', Boolean(fromPanel));
     $('confirm-text').textContent = text;
     $('confirm').hidden = false;
     $('confirm-no').focus();
@@ -613,6 +685,8 @@
     for (var y = 0; problem.bar && y <= problem.bar.to; y++) {
       if (y >= problem.bar.from) at(problem.bar.x, y).lines.push('right');
     }
+    problem.commas.filter(isPrinted).forEach(function (comma) { at(comma.x, comma.y).comma = true; });
+    if (session.comma) at(problem.cells[session.comma].x, problem.cells[session.comma].y).comma = true;
     Object.keys(session.values).forEach(function (key) {
       var cell = problem.cells[key];
       var square = at(cell.x, cell.y);
@@ -633,7 +707,7 @@
       cellAt: function (x, y) {
         var cell = sheet.cells[(area.x + x) + ',' + (area.y + y)];
         return cell ? {
-          text: cell.text, small: cell.small,
+          text: cell.text, small: cell.small, comma: cell.comma,
           lines: ['under', 'left'].filter(function (side) { return cell[side]; })
         } : null;
       }
@@ -692,8 +766,10 @@
   // ---- Keyboard ----
 
   var ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-  // The dot key gives different characters depending on the layout and numpad.
-  var DOT_KEYS = ['.', ',', '/', '\u044e', '\u042e'];
+  // The dot and comma keys, also in the Ukrainian layout. The dot key stands for the comma too where
+  // no borrow dot is possible.
+  var DOT_KEYS = ['.', '\u044e', '\u042e'];
+  var COMMA_KEYS = [',', '\u0431', '\u0411'];
   // What people type for the operations; the last two of '*' are the Cyrillic letter.
   var OP_KEYS = {
     '+': '+', '=': '+', '-': '-', '\u2212': '-',
@@ -750,6 +826,8 @@
   };
 
   function act(name, argument) {
+    if (name === 'escape' && !$('confirm').hidden) return closeConfirm();
+    closeConfirm();
     if (name !== 'escape') closeLevel();
     ACTIONS[view][name](argument);
   }
@@ -782,7 +860,11 @@
     if (event.code === 'KeyT' || ['t', '\u0442'].includes(key.toLowerCase())) return toggleTable;
     if (view === 'sheet') return sheetActionFor(event);
     if (view === 'own' && OP_KEYS[key]) return function () { chooseOwnOp(OP_KEYS[key]); };
-    if (view === 'paper' && DOT_KEYS.includes(key)) return function () { act('digit', '.'); };
+    if (view === 'own' && DOT_KEYS.concat(COMMA_KEYS).includes(key)) return function () { act('digit', ','); };
+    if (view === 'paper' && COMMA_KEYS.includes(key)) return function () { act('digit', ','); };
+    if (view === 'paper' && (DOT_KEYS.includes(key) || (key === '/' && session.problem.op === '-'))) {
+      return function () { act('digit', '.'); };
+    }
     if (OP_KEYS[key] === '+') return function () { changeScale(1); };
     if (OP_KEYS[key] === '-') return function () { changeScale(-1); };
     if (key === ' ') return function () {}; // only stops the page from scrolling
@@ -809,7 +891,11 @@
       return;
     }
     // Enter and Space keep their normal meaning on a focused button.
-    if ((event.key === 'Enter' || event.key === ' ') && event.target.closest('button')) return;
+    if ((event.key === 'Enter' || event.key === ' ') && event.target.closest('button')) {
+      // A key still held down must not answer a question that has just opened.
+      if (event.repeat) event.preventDefault();
+      return;
+    }
     var action = actionFor(event);
     if (!action) return;
     event.preventDefault();
@@ -843,8 +929,9 @@
       var button = addButton($('pad'), digit, '', function () { act('digit', digit); });
       button.className = 'digit';
       button.tabIndex = -1; // the keyboard already has these keys
-      $('pad').insertBefore(button, $('dot'));
+      $('pad').insertBefore(button, $('comma'));
     });
+    onTap('comma', function () { act('digit', ','); });
     onTap('dot', function () { act('digit', '.'); });
     onTap('erase', function () { act('backspace'); });
     onTap('check', function () { act('main'); });
@@ -897,6 +984,7 @@
     onTap('tab-close', askToClosePage);
     onTap('confirm-no', closeConfirm);
     onTap('confirm-yes', function () {
+      if (Date.now() - askedAt < 400) return; // the second half of a double tap
       var action = onConfirm;
       closeConfirm();
       action();
@@ -923,19 +1011,35 @@
         focusView();
       }).dataset.op = op;
     });
+    for (var places = 0; places <= L.MAX_PLACES; places++) addPlacesButton(places);
     onTap('own-back', function () { show('paper'); });
     keepFocus('own');
   }
 
+  function addPlacesButton(places) {
+    addButton($('own-places'), places ? '0,' + '0'.repeat(places - 1) + '1' : T.ownRemainder,
+      places ? fill(T.ownUpToLabel, { places: places }) : '', function () {
+        own.places = places;
+        renderOwn('');
+        focusView();
+      }).dataset.places = places;
+  }
+
   var choices = [];
 
-  // A row of buttons for one setting; `choose` runs after the setting has changed.
-  function buildChoice(id, name, options, choose) {
+  // A row of buttons for one setting. The new example is for the new setting, so nothing changes
+  // until the pupil agrees to give up the old one.
+  function buildChoice(id, name, options, inPanel) {
     options.forEach(function (option) {
       var button = addButton($(id), option.text, option.label, function () {
-        settings[name] = option.value;
-        updateSettings();
-        choose();
+        replaceExample(function () {
+          settings[name] = option.value;
+          updateSettings();
+          startGenerated();
+          if (!inPanel) return;
+          openLevel(); // several settings can be changed one after another
+          button.focus();
+        }, inPanel);
       });
       choices.push({ button: button, name: name, value: option.value });
     });
@@ -943,21 +1047,18 @@
 
   function updateSettings() {
     var twoNumbers = settings.op === '*' || settings.op === ':';
+    var limit = L.digitLimit(settings.op, 0);
+    settings.digits = Math.min(settings.digits, limit);
     choices.forEach(function (choice) {
+      choice.button.hidden = choice.name === 'digits' && choice.value > limit;
       choice.button.setAttribute('aria-pressed', String(settings[choice.name] === choice.value));
     });
     $('digits-label').textContent = twoNumbers ? T.digitsFirst : T.digits;
     $('choice-second').hidden = !twoNumbers;
     $('choice-regroup').hidden = twoNumbers;
-    $('choice-remainder').hidden = settings.op !== ':';
-  }
-
-  // Shows a new example but leaves the panel open, so that several settings can be changed.
-  function startFromPanel() {
-    var button = document.activeElement;
-    startGenerated();
-    openLevel();
-    button.focus();
+    $('choice-remainder').hidden = settings.op !== ':' || settings.decimals > 0;
+    $('decimals-label').textContent = settings.op === ':' ? T.decimalsQuotient : T.decimals;
+    $('choice-secondDecimal').hidden = !twoNumbers || !settings.decimals;
   }
 
   function openLevel() {
@@ -983,23 +1084,26 @@
     var withOrWithout = [{ value: false, text: T.without }, { value: true, text: T.with }];
     buildChoice('choice-op', 'op', Object.keys(COLUMN_SIGNS).map(function (op) {
       return { value: op, text: COLUMN_SIGNS[op], label: T.operations[op] };
-    }), startGenerated);
-    buildChoice('choice-digits', 'digits', numbers(2, 5), startFromPanel);
-    buildChoice('choice-second', 'second', numbers(1, 3), startFromPanel);
-    buildChoice('choice-regroup', 'regroup', withOrWithout, startFromPanel);
-    buildChoice('choice-remainder', 'remainder', withOrWithout, startFromPanel);
+    }), false);
+    buildChoice('choice-digits', 'digits', numbers(2, 10), true);
+    buildChoice('choice-second', 'second', numbers(1, 4), true);
+    buildChoice('choice-decimals', 'decimals', [{ value: 0, text: T.without }].concat(numbers(1, 3)), true);
+    buildChoice('choice-secondDecimal', 'secondDecimal',
+      [{ value: false, text: T.wholeNumber }, { value: true, text: T.decimalNumber }], true);
+    buildChoice('choice-regroup', 'regroup', withOrWithout, true);
+    buildChoice('choice-remainder', 'remainder', withOrWithout, true);
     updateSettings();
 
-    onTap('new', startGenerated);
+    onTap('new', function () { replaceExample(startGenerated); });
     onTap('open-own', function () { if (view === 'own') show('paper'); else openOwn(); });
     onTap('open-sheet', function () { show(view === 'sheet' ? 'paper' : 'sheet'); });
     onTap('open-table', toggleTable);
-    onTap('open-level', function () { if ($('level').hidden) openLevel(); else closeLevel(); });
+    onTap('open-level', function () { closeConfirm(); if ($('level').hidden) openLevel(); else closeLevel(); });
     onTap('smaller', function () { changeScale(-1); focusView(); });
     onTap('bigger', function () { changeScale(1); focusView(); });
     updateScaleButtons();
     function closeOutside(event) {
-      if (!event.target.closest('#level, #open-level')) closeLevel();
+      if (!event.target.closest('#level, #open-level, #confirm')) closeLevel();
     }
     // pointerdown too: iOS Safari sends no click for blank areas.
     document.addEventListener('click', closeOutside);

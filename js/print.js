@@ -41,7 +41,7 @@ var StackyPrint = (function () {
   }
 
   // work: { cols, rows, maxSquare, cellAt } or null if there is nothing to print;
-  // cellAt(x, y) returns { text, small, lines } or null for an empty square.
+  // cellAt(x, y) returns { text, small, lines, comma } or null for an empty square.
   // texts: { name, date, empty, page(number, count) }.
   function build(container, work, texts) {
     container.textContent = '';
@@ -77,6 +77,7 @@ var StackyPrint = (function () {
     StackyPaper.setText(square, cell.text || '');
     square.classList.toggle('small', Boolean(cell.small));
     cell.lines.forEach(function (side) { StackyPaper.addLine(square, side); });
+    StackyPaper.setComma(square, cell.comma);
     return square;
   }
 

@@ -4,16 +4,29 @@
 // A problem describes its own layout on squared paper, x to the right and y down, in squares:
 //   rows, cols  size of the example
 //   givens      [{ x, y, text }]   printed digits and signs
+//   commas      [{ x, y, with, extra }]  printed commas on the right edge of a square: `with` = only
+//               when that cell is filled in, `extra` = not needed once the answer is known
 //   lines       [{ y, from, to }]  horizontal lines under row y
 //   bar         { x, from, to }    vertical line at the right edge of column x (division only)
-//   cells       key -> { x, y, kind, place, expected, optional, related, then }
+//   cells       key -> { x, y, kind, place, expected, optional, related, then, skip }
 //   steps       cell keys in the order a pupil writes them
-// `related` are the squares the pupil looks at while filling the cell. `then` is set on marks
-// that are not needed, and so not in steps: the key where writing continues after them.
+//   comma       null, or { after, from } if the pupil places the comma in the answer: the key of the
+//               cell it follows (null = the answer is whole) and the index in steps when it is due
+// `related` are the squares the pupil looks at while filling the cell. `then` is set on cells
+// that are not needed, and so not in steps: the key where writing continues after them. `skip` is
+// where the down arrow leads from an optional cell. `place` is 0 for ones, -1 for tenths.
+//
+// Numbers are texts with a comma ("2,398"); all arithmetic is on digits and whole numbers.
 var StackyLogic = (function () {
   'use strict';
 
-  var MAX_DIGITS = 6;
+  // Most digits in the first and the second number, a zero before the comma included. The factors
+  // may come in either order.
+  var LIMITS = { '+': [10, 10], '-': [10, 10], '*': [6, 4], ':': [8, 4] };
+  var OLD_LIMIT = 6;      // earlier versions saved examples with up to 6 digits in both numbers
+  var MAX_LENGTH = 10;
+  var MAX_PLACES = 4;     // division goes on to at most this many digits after the comma
+  var DEFAULT_PLACES = 3;
   var OPS = ['+', '-', '*', ':'];
   var VIEWS = ['paper', 'own', 'table', 'sheet'];
 
@@ -21,19 +34,73 @@ var StackyLogic = (function () {
     return String(n).split('').reverse().map(Number);
   }
 
-  function createProblem(op, a, b) {
-    var valid = OPS.includes(op) && Number.isInteger(a) && Number.isInteger(b) &&
-      a >= 0 && b >= 0 && !(op === '-' && a < b) && !(op === ':' && b === 0);
+  // ---- Numbers ----
+  // A number is { digits, frac }: "0,25" is { digits: "025", frac: 2 }.
+
+  function zeros(count) { return '0'.repeat(Math.max(count, 0)); }
+
+  // Without needless zeros in front; one digit always stays before the comma.
+  function makeNumber(digits, frac) {
+    digits = digits.padStart(frac + 1, '0');
+    return { digits: digits.replace(new RegExp('^0+(?=\\d{' + (frac + 1) + '})'), ''), frac: frac };
+  }
+
+  // Accepts a comma or a dot, also with nothing after it. Returns null for anything else.
+  function parseNumber(value) {
+    var parts = /^(\d+)(?:[.,](\d*))?$/.exec(String(value));
+    return parts && makeNumber(parts[1] + (parts[2] || ''), (parts[2] || '').length);
+  }
+
+  // Without zeros at the end of the fraction.
+  function trimFraction(number) {
+    var extra = Math.min(/0*$/.exec(number.digits)[0].length, number.frac);
+    return makeNumber(number.digits.slice(0, number.digits.length - extra), number.frac - extra);
+  }
+
+  function format(number) {
+    var whole = number.digits.length - number.frac;
+    return number.digits.slice(0, whole) + (number.frac ? ',' + number.digits.slice(whole) : '');
+  }
+
+  function isZero(number) { return /^0+$/.test(number.digits); }
+
+  function isLess(a, b) {
+    var frac = Math.max(a.frac, b.frac);
+    var texts = [a, b].map(function (n) { return n.digits + zeros(frac - n.frac); });
+    var length = Math.max(texts[0].length, texts[1].length);
+    return texts[0].padStart(length, '0') < texts[1].padStart(length, '0');
+  }
+
+  // Zeros that were typed at the end stay in addition and subtraction ("5,00 - 3,27").
+  function readOperand(op, value) {
+    var number = parseNumber(value);
+    return number && (op === '*' || op === ':') ? trimFraction(number) : number;
+  }
+
+  // a, b: whole numbers or texts. places (only for ':'): 0 = whole quotient with a remainder,
+  // otherwise division goes on after the comma up to this many digits.
+  function createProblem(op, a, b, places) {
+    var first = readOperand(op, a);
+    var second = readOperand(op, b);
+    var valid = OPS.includes(op) && first && second &&
+      !(op === '-' && isLess(first, second)) && !(op === ':' && isZero(second));
     if (!valid) throw new RangeError('Unsupported problem: ' + a + ' ' + op + ' ' + b);
+    var decimal = first.frac > 0 || second.frac > 0;
     var problem = {
-      op: op, a: a, b: b, answer: 0, remainder: 0,
-      rows: 0, cols: 0, givens: [], lines: [], bar: null, cells: {}, steps: []
+      op: op, a: format(first), b: format(second),
+      places: op === ':' ? places || (decimal ? DEFAULT_PLACES : 0) : 0,
+      answer: '', remainder: 0,
+      endless: false, // division stopped before it came to an end
+      moved: null,    // { a, b }: the same division after both commas were moved
+      rows: 0, cols: 0, givens: [], commas: [], lines: [], bar: null, cells: {}, steps: [], comma: null
     };
-    if (op === '*') layOutMultiplication(problem);
-    else if (op === ':') layOutDivision(problem);
-    else layOutAddition(problem);
+    if (op === '*') layOutMultiplication(problem, first, second);
+    else if (op === ':') layOutDivision(problem, first, second);
+    else layOutAddition(problem, first, second);
     return problem;
   }
+
+  function isDecimal(problem) { return (problem.a + problem.b).includes(','); }
 
   // Adds an editable cell; it becomes the next step unless it is a mark that is not needed.
   function addCell(problem, key, cell) {
@@ -46,44 +113,72 @@ var StackyLogic = (function () {
   }
 
   // value 0 = no mark needed above this column; a pupil may still write one there.
-  function addMark(problem, kind, col, x, value, related) {
+  function addMark(problem, kind, col, place, x, value, related) {
     addCell(problem, 'm' + col, {
-      x: x, y: 0, kind: kind, place: col, expected: value ? String(value) : '', optional: true,
-      related: related, then: value ? null : 'r' + col
+      x: x, y: 0, kind: kind, place: place, expected: value ? String(value) : '', optional: true,
+      related: related, then: value ? null : 'r' + col, skip: 'r' + col
     });
   }
 
   // ---- Addition and subtraction: marks, two numbers, result ----
-  // Columns are counted from the right: 0 = ones. Keys: "r<col>" result, "m<col>" mark.
+  // Columns are counted from the right: 0 = the last digit. Comma stands under comma and is printed
+  // in the answer too. Keys: "r<col>" result, "m<col>" mark, "a<col>" and "b<col>" a zero that may
+  // be added at the end of the first or the second number.
 
-  function layOutAddition(problem) {
+  function layOutAddition(problem, a, b) {
     var plus = problem.op === '+';
-    var aDigits = digitsOf(problem.a);
-    var bDigits = digitsOf(problem.b);
-    problem.answer = plus ? problem.a + problem.b : problem.a - problem.b;
-    var answerLength = String(problem.answer).length;
+    var frac = Math.max(a.frac, b.frac);
+    var aDigits = digitsOf(a.digits + zeros(frac - a.frac));
+    var bDigits = digitsOf(b.digits + zeros(frac - b.frac));
     var operandWidth = Math.max(aDigits.length, bDigits.length);
-    var width = Math.max(operandWidth, answerLength);
-    var regroup = 0; // carry into / borrow from the current column
+    var answer = [];
+    var carries = []; // carry into / borrow from each column
+    var regroup = 0;
+    for (var i = 0; i < operandWidth || regroup; i++) {
+      var value = plus ? (aDigits[i] || 0) + (bDigits[i] || 0) + regroup
+        : (aDigits[i] || 0) - (bDigits[i] || 0) - regroup;
+      carries.push(regroup);
+      answer.push((value + 10) % 10);
+      regroup = value > 9 || value < 0 ? 1 : 0;
+    }
+    var width = answer.length;
+    var number = makeNumber(answer.slice().reverse().join(''), frac);
+    var extraZeros = frac - trimFraction(number).frac; // "1,5 + 2,5 = 4,0"
+    problem.answer = format(trimFraction(number));
     problem.rows = 4;
     problem.cols = width + 1;
     problem.lines.push({ y: 2, from: 0, to: width });
     addGiven(problem, 0, 2, problem.op);
 
+    function addOperand(name, number, digits, y) {
+      var missing = frac - number.frac;
+      for (var col = digits.length - 1; col >= 0; col--) {
+        if (col >= missing) {
+          addGiven(problem, width - col, y, digits[col]);
+        } else {
+          addCell(problem, name + col, {
+            x: width - col, y: y, kind: 'appended', place: col - frac, expected: '0', optional: true,
+            related: [], then: col ? name + (col - 1) : 'r0'
+          });
+        }
+      }
+      if (number.frac) problem.commas.push({ x: width - frac, y: y });
+      else if (frac) problem.commas.push({ x: width - frac, y: y, with: name + (frac - 1) });
+    }
+    addOperand('a', a, aDigits, 1);
+    addOperand('b', b, bDigits, 2);
+    if (frac) problem.commas.push({ x: width - frac, y: 3, extra: extraZeros === frac });
+
     for (var col = 0; col < width; col++) {
       var x = width - col;
       var column = [[x, 0], [x, 1], [x, 2], [x, 3]];
       // An extra leading column ("99 + 1") is written straight into the answer, without a mark.
-      if (col > 0 && col < operandWidth) addMark(problem, plus ? 'carry' : 'borrow', col, x, regroup, column);
-      if (col < aDigits.length) addGiven(problem, x, 1, aDigits[col]);
-      if (col < bDigits.length) addGiven(problem, x, 2, bDigits[col]);
-      var top = aDigits[col] || 0;
-      var bottom = bDigits[col] || 0;
-      var value = plus ? top + bottom + regroup : top - bottom - regroup;
-      regroup = value > 9 || value < 0 ? 1 : 0;
+      if (col > 0 && col < operandWidth) {
+        addMark(problem, plus ? 'carry' : 'borrow', col, col - frac, x, carries[col], column);
+      }
       addCell(problem, 'r' + col, {
-        x: x, y: 3, kind: 'result', place: col, expected: String((value + 10) % 10),
-        optional: col >= answerLength, // leading zero
+        x: x, y: 3, kind: 'result', place: col - frac, expected: String(answer[col]),
+        optional: col >= number.digits.length || col < extraZeros, // zeros that may be left out
         related: column
       });
     }
@@ -93,29 +188,34 @@ var StackyLogic = (function () {
   // Zeros at the end of both numbers stand aside to the right and are added to the answer last.
   // One digit left in the multiplier: one answer row with carries on top. Several digits: one
   // partial product per non-zero digit, keys "p<digit index>_<col>", then their sum.
+  // Commas are left aside while multiplying: the last digits stand under each other, and the pupil
+  // places the comma in the answer. Zeros are added in front if there are too few digits for it.
 
-  function layOutMultiplication(problem) {
-    var a = problem.a;
-    var b = problem.b;
-    problem.answer = a * b;
-    var aZeros = problem.answer ? /0*$/.exec(String(a))[0].length : 0;
-    var bZeros = problem.answer ? /0*$/.exec(String(b))[0].length : 0;
+  function layOutMultiplication(problem, a, b) {
+    var product = Number(a.digits) * Number(b.digits);
+    var frac = product ? a.frac + b.frac : 0;
+    var aZeros = product ? /0*$/.exec(a.digits)[0].length : 0;
+    var bZeros = product ? /0*$/.exec(b.digits)[0].length : 0;
     var zeros = aZeros + bZeros;
-    var aCore = a / Math.pow(10, aZeros);
+    var aCore = Number(a.digits) / Math.pow(10, aZeros);
     var aDigits = digitsOf(aCore);
-    var bDigits = digitsOf(b / Math.pow(10, bZeros));
-    var answerDigits = digitsOf(problem.answer);
-    var operandWidth = Math.max(aDigits.length, bDigits.length) + zeros;
+    var bDigits = digitsOf(Number(b.digits) / Math.pow(10, bZeros));
+    var answer = makeNumber(String(product), frac);
+    var answerDigits = digitsOf(answer.digits);
+    var productLength = String(product).length;
+    var operandWidth = Math.max(a.digits.length - aZeros, b.digits.length - bZeros) + zeros;
     var width = Math.max(operandWidth, answerDigits.length);
-    var single = bDigits.length === 1 || problem.answer === 0;
+    var single = bDigits.length === 1 || product === 0;
     var aRow = single ? 1 : 0; // the row above is for carries
     var bRow = aRow + 1;
     var resultRow = bRow + 1;
     var col;
 
     function xOf(col) { return width - col; }
-    function addNumber(n, ownZeros, y) {
-      digitsOf(n).forEach(function (digit, i) { addGiven(problem, xOf(zeros - ownZeros + i), y, digit); });
+    function addNumber(number, ownZeros, y) {
+      var right = zeros - ownZeros;
+      digitsOf(number.digits).forEach(function (digit, i) { addGiven(problem, xOf(right + i), y, digit); });
+      if (number.frac) problem.commas.push({ x: xOf(right + number.frac), y: y });
     }
     // The two digits that are multiplied: digit i of the first number by digit j of the second.
     function factors(i, j) {
@@ -123,11 +223,12 @@ var StackyLogic = (function () {
     }
     function addResult(col, kind, related) {
       addCell(problem, 'r' + col, {
-        x: xOf(col), y: resultRow, kind: kind, place: col,
+        x: xOf(col), y: resultRow, kind: kind, place: col - frac,
         expected: String(answerDigits[col]), optional: false, related: related
       });
     }
 
+    problem.answer = format(trimFraction(answer));
     problem.cols = width + 1;
     addNumber(a, aZeros, aRow);
     addNumber(b, bZeros, bRow);
@@ -136,9 +237,9 @@ var StackyLogic = (function () {
 
     if (single) {
       var carry = 0;
-      for (var i = 0; zeros + i < answerDigits.length; i++) {
+      for (var i = 0; zeros + i < productLength; i++) {
         col = zeros + i;
-        if (i > 0 && i < aDigits.length) addMark(problem, 'carry', col, xOf(col), carry, factors(i - 1, 0));
+        if (i > 0 && i < aDigits.length) addMark(problem, 'carry', col, col - frac, xOf(col), carry, factors(i - 1, 0));
         addResult(col, 'result', factors(i, 0));
         carry = Math.floor(((aDigits[i] || 0) * bDigits[0] + carry) / 10);
       }
@@ -152,7 +253,7 @@ var StackyLogic = (function () {
           var col = zeros + j + i;
           widest = Math.max(widest, col + 1);
           addCell(problem, 'p' + j + '_' + col, {
-            x: xOf(col), y: resultRow, kind: 'partial', place: col, expected: String(value),
+            x: xOf(col), y: resultRow, kind: 'partial', place: col - frac, expected: String(value),
             optional: false, related: factors(i, j)
           });
         });
@@ -160,41 +261,69 @@ var StackyLogic = (function () {
       });
       addGiven(problem, xOf(widest), resultRow - 1, '+');
       problem.lines.push({ y: resultRow - 1, from: 0, to: width });
-      for (col = zeros; col < answerDigits.length; col++) {
+      for (col = zeros; col < productLength; col++) {
         addResult(col, 'sum', partialRows.map(function (y) { return [xOf(col), y]; }));
       }
     }
     for (col = zeros - 1; col >= 0; col--) addResult(col, 'zeros', [[xOf(col), aRow], [xOf(col), bRow]]);
+    for (col = productLength; col < answerDigits.length; col++) addResult(col, 'leading', []);
+    if (frac) problem.comma = { after: 'r' + frac, from: problem.steps.length };
     problem.rows = resultRow + 1;
   }
 
   // ---- Division "kutochkom" ----
   // Dividend on the left, divisor behind the bar, quotient under the divisor. Keys: "q<i>"
-  // quotient digit, "p<y>_<x>" product to subtract, "d<y>_<x>" difference and brought-down digits.
+  // quotient digit, "p<y>_<x>" product to subtract, "d<y>_<x>" difference and brought-down digits,
+  // "z<x>" zero added to the dividend.
+  // A decimal divisor is made whole first: the example as given stands in a row above, the division
+  // itself has both commas moved. The pupil places the comma in the quotient. After the last digit of
+  // the dividend zeros are brought down until nothing is left or there are enough digits.
 
-  function layOutDivision(problem) {
-    var dividend = String(problem.a);
-    var divisor = String(problem.b);
-    var n = dividend.length;
-    problem.answer = Math.floor(problem.a / problem.b);
-    problem.remainder = problem.a % problem.b;
-    var quotientLength = String(problem.answer).length;
-    problem.cols = 1 + n + Math.max(divisor.length, quotientLength);
-    problem.bar = { x: n, from: 0, to: 1 };
-    problem.lines.push({ y: 0, from: n + 1, to: problem.cols - 1 });
+  function layOutDivision(problem, a, b) {
+    var divisor = String(Number(b.digits));
+    var divideBy = Number(divisor);
+    var number = b.frac > a.frac ? makeNumber(a.digits + zeros(b.frac - a.frac), 0)
+      : makeNumber(a.digits, a.frac - b.frac);
+    var dividend = number.digits;
+    var length = dividend.length;
+    var whole = length - number.frac; // digits before the comma
+    var limit = problem.places && Math.max(problem.places, number.frac);
+    var top = 0; // row of the dividend
+    if (b.frac) {
+      problem.moved = { a: format(number), b: divisor };
+      top = 1;
+      addMovedFrom(problem, a, b);
+    }
 
-    dividend.split('').forEach(function (digit, i) { addGiven(problem, 1 + i, 0, digit); });
-    var divisorSquares = divisor.split('').map(function (digit, i) {
-      addGiven(problem, n + 1 + i, 0, digit);
-      return [n + 1 + i, 0];
-    });
+    // Is there another digit to divide after column `end`, when `rest` is left?
+    function goesOn(end, rest) {
+      return end < length || (limit > 0 && rest > 0 && end - whole < limit);
+    }
 
-    // First part of the dividend that the divisor fits into (all of it if it never fits).
-    var end = n - quotientLength + 1; // x of the last digit in use
+    // First part of the dividend that the divisor fits into (all of the whole part if it never fits).
+    var wholeLength = String(Math.floor(Number(dividend.slice(0, whole)) / divideBy)).length;
+    var end = whole - wholeLength + 1; // x of the last digit in use
     var current = Number(dividend.slice(0, end));
+
+    // Zeros that the dividend itself needs before the first subtraction: "3 : 4" becomes "3,0 : 4".
+    var n = end;
+    for (var taken = current; taken < divideBy && goesOn(n, taken); n++) {
+      taken = taken * 10 + Number(dividend[n] || 0);
+    }
+    n = Math.max(n, length);
+
+    dividend.split('').forEach(function (digit, i) { addGiven(problem, 1 + i, top, digit); });
+    if (number.frac) problem.commas.push({ x: whole, y: top });
+    else if (n > length) problem.commas.push({ x: whole, y: top, with: 'z' + (whole + 1) });
+    var divisorSquares = divisor.split('').map(function (digit, i) {
+      addGiven(problem, n + 1 + i, top, digit);
+      return [n + 1 + i, top];
+    });
     var currentSquares = [];
-    for (var x = 1; x <= end; x++) currentSquares.push([x, 0]);
-    var row = 0; // row where the current number is written
+    for (var x = 1; x <= end; x++) currentSquares.push([x, top]);
+    var row = top; // row where the current number is written
+    var quotient = '';
+    var commaFrom = -1;
 
     // Writes a number that ends in column `end` of the current row; returns its squares.
     function addNumber(prefix, value, kind, leftToRight, related) {
@@ -213,37 +342,74 @@ var StackyLogic = (function () {
     }
 
     for (var i = 0; ; i++) {
-      var digit = Math.floor(current / problem.b);
+      var digit = Math.floor(current / divideBy);
+      var more = goesOn(end, current - digit * divideBy);
+      quotient += digit;
       addCell(problem, 'q' + i, {
-        x: n + 1 + i, y: 1, kind: 'quotient', place: 0, expected: String(digit), optional: false,
+        x: n + 1 + i, y: top + 1, kind: 'quotient', place: 0, expected: String(digit), optional: false,
         related: currentSquares.concat(divisorSquares)
       });
-      // For a zero inside the quotient nothing is subtracted, the next digit is just brought down.
-      if (digit > 0 || i === 0) {
+      // For a zero in the quotient nothing is subtracted, the next digit is just taken.
+      if (digit > 0 || (row === top && !more)) {
         var start = end - String(current).length + 1;
         row++;
         addGiven(problem, start - 1, row, '-');
         problem.lines.push({ y: row, from: start, to: end });
         // A one-digit divisor gives a times-table fact, written as it is read. A longer divisor
         // is multiplied digit by digit from the ones.
-        addNumber('p', digit * problem.b, 'product', divisor.length === 1,
-          [[n + 1 + i, 1]].concat(divisorSquares));
+        addNumber('p', digit * divideBy, 'product', divisor.length === 1,
+          [[n + 1 + i, top + 1]].concat(divisorSquares));
         row++;
-        current -= digit * problem.b;
-        currentSquares = addNumber('d', current, end === n ? 'remainder' : 'difference', false);
+        current -= digit * divideBy;
+        currentSquares = addNumber('d', current, more ? 'difference' : 'remainder', false);
       }
-      if (end === n) break;
-      var next = Number(dividend[end]);
+      if (!more) break;
+      if (end === whole) commaFrom = problem.steps.length;
+      var added = end >= length; // a zero that the dividend does not have
+      var next = added ? 0 : Number(dividend[end]);
       end++;
-      addCell(problem, 'd' + row + '_' + end, {
-        x: end, y: row, kind: 'bring', place: 0, expected: String(next),
-        optional: current === 0 && next === 0 && end < n,
-        related: [[end, 0]]
-      });
+      if (row > top) {
+        addCell(problem, 'd' + row + '_' + end, {
+          x: end, y: row, kind: added ? 'bringZero' : 'bring', place: 0, expected: String(next),
+          optional: current === 0 && next === 0 && end < length,
+          related: added ? [] : [[end, top]]
+        });
+      } else if (added) {
+        addCell(problem, 'z' + end, {
+          x: end, y: top, kind: 'appended', place: 0, expected: '0', optional: true,
+          related: [], skip: 'q' + (i + 1)
+        });
+      }
       currentSquares = currentSquares.concat([[end, row]]);
       current = current * 10 + next;
     }
+
+    var quotientFrac = end - whole;
+    var answer = makeNumber(quotient, quotientFrac);
+    problem.endless = problem.places > 0 && current > 0;
+    problem.answer = format(problem.endless ? answer : trimFraction(answer)); // 1 : 11 = 0,090...
+    if (problem.places) {
+      problem.comma = { after: quotientFrac ? 'q' + (wholeLength - 1) : null, from: commaFrom };
+    } else {
+      problem.remainder = current;
+    }
+    var right = n + Math.max(divisor.length, quotient.length);
+    problem.bar = { x: n, from: top, to: top + 1 };
+    problem.lines.push({ y: top, from: n + 1, to: right });
+    problem.cols = Math.max(problem.cols, right + 1, end + 1);
     problem.rows = row + 1;
+  }
+
+  // The row "1,61 : 0,7 =" above the division "16,1 : 7".
+  function addMovedFrom(problem, a, b) {
+    var x = 1;
+    [[a, ':'], [b, '=']].forEach(function (part) {
+      var number = part[0];
+      number.digits.split('').forEach(function (digit) { addGiven(problem, x++, 0, digit); });
+      if (number.frac) problem.commas.push({ x: x - 1 - number.frac, y: 0 });
+      addGiven(problem, x++, 0, part[1]);
+    });
+    problem.cols = x;
   }
 
   // ---- Choosing problems ----
@@ -252,19 +418,44 @@ var StackyLogic = (function () {
     return problem.steps.some(function (key) { return key[0] === 'm'; });
   }
 
-  // options: { op, digits: 2..6 (first number), second: 1..3 (digits of the second number, for
-  // '*' and ':'), regroup: boolean (for '+' and '-'), remainder: boolean (for ':') }.
+  function greatestDivisor(a, b) { return b ? greatestDivisor(b, a % b) : a; }
+
+  // The digits of a whole number with the comma before the last `frac` of them: 57, 2 -> "0,57".
+  function withComma(n, frac) { return format(trimFraction(makeNumber(String(n), frac))); }
+
+  // options: { op, digits: 2..10 (first number), second: 1..4 (digits of the second number, for
+  // '*' and ':'), regroup: boolean (for '+' and '-'), remainder: boolean (for ':'),
+  // decimals: 0..3 (digits after the comma; for ':' in the quotient, which is then exact),
+  // secondDecimal: boolean (for '*' and ':' with decimals) }.
   // rng returns [0, 1).
   function generateProblem(options, rng) {
     rng = rng || Math.random;
+    var decimals = Math.min(options.decimals || 0, options.digits);
     function between(min, max) { return min + Math.floor(rng() * (max - min + 1)); }
     function withDigits(count) { return between(Math.pow(10, count - 1), Math.pow(10, count) - 1); }
 
     if (options.op === '*' || options.op === ':') {
+      var secondDigits = Math.min(options.second, options.digits);
       for (;;) {
         var first = withDigits(options.digits);
-        var other = withDigits(Math.min(options.second, options.digits));
+        var other = withDigits(secondDigits);
         if (other < 2) continue;
+        if (decimals) {
+          var otherFrac = options.secondDecimal ? between(1, Math.min(secondDigits, 2)) : 0;
+          if (otherFrac && other % 10 === 0) continue;
+          if (options.op === '*') {
+            if (first % 10 === 0) continue;
+            return createProblem('*', withComma(first, decimals), withComma(other, otherFrac));
+          }
+          // The quotient gets some of its digits from the dividend and the others from added zeros.
+          var firstFrac = between(0, Math.min(decimals, options.digits - otherFrac));
+          var scale = Math.pow(10, decimals - firstFrac);
+          first -= first % (other / greatestDivisor(other, scale));
+          if (String(first).length !== options.digits || first * scale / other % 10 === 0) continue;
+          if (firstFrac + otherFrac && first % 10 === 0) continue;
+          return createProblem(':', withComma(first, firstFrac + otherFrac), withComma(other, otherFrac),
+            decimals);
+        }
         if (options.op === '*') return createProblem('*', first, other);
         if (!options.remainder) first -= first % other;
         if (String(first).length !== options.digits || first < other) continue;
@@ -273,8 +464,8 @@ var StackyLogic = (function () {
     }
 
     for (;;) {
-      var a = 0;
-      var b = 0;
+      var a = '';
+      var b = '';
       for (var i = 0; i < options.digits; i++) {
         var min = i === 0 ? 1 : 0;
         var x, y;
@@ -288,25 +479,43 @@ var StackyLogic = (function () {
           x = between(min, 9);
           y = between(min, x);
         }
-        a = a * 10 + x;
-        b = b * 10 + y;
+        a += x;
+        b += y;
       }
-      if (options.op === '-' && a <= b) continue;
+      if (decimals) {
+        // Often one number has fewer digits after the comma, to practise comma under comma.
+        var cut = between(0, decimals - 1);
+        var cutFirst = rng() < 0.5;
+        a = withComma(a.slice(0, a.length - (cutFirst ? cut : 0)) || '0', decimals - (cutFirst ? cut : 0));
+        b = withComma(b.slice(0, b.length - (cutFirst ? 0 : cut)) || '0', decimals - (cutFirst ? 0 : cut));
+        if (Math.max(parseNumber(a).frac, parseNumber(b).frac) !== decimals) continue;
+      }
+      if (options.op === '-' && !isLess(parseNumber(b), parseNumber(a))) continue;
       var problem = createProblem(options.op, a, b);
       if (needsRegrouping(problem) === options.regroup) return problem;
     }
   }
 
+  // Most digits that can be typed into the first (0) or second (1) number.
+  function digitLimit(op, field) { return LIMITS[op][op === '*' ? 0 : field]; }
+
+  function isTooLong(op, a, b, allowed) {
+    var lengths = [a.digits.length, b.digits.length];
+    if (op === '*') lengths.sort(function (x, y) { return y - x; });
+    return lengths.some(function (length, i) { return length > Math.max(LIMITS[op][i], allowed); });
+  }
+
   // The user's own numbers, as typed. Returns { problem } or
   // { error: 'empty' | 'tooLong' | 'negative' | 'zeroDivisor' }.
-  function ownProblem(op, aText, bText) {
-    if (!/^\d+$/.test(aText) || !/^\d+$/.test(bText)) return { error: 'empty' };
-    var a = Number(aText);
-    var b = Number(bText);
-    if (Math.max(a, b) >= Math.pow(10, MAX_DIGITS)) return { error: 'tooLong' };
-    if (op === '-' && a < b) return { error: 'negative' };
-    if (op === ':' && b === 0) return { error: 'zeroDivisor' };
-    return { problem: createProblem(op, a, b) };
+  // allowed: a length that is accepted even if the operation has a lower limit.
+  function ownProblem(op, aText, bText, places, allowed) {
+    var a = readOperand(op, aText);
+    var b = readOperand(op, bText);
+    if (!a || !b) return { error: 'empty' };
+    if (isTooLong(op, a, b, allowed || 0)) return { error: 'tooLong' };
+    if (op === '-' && isLess(a, b)) return { error: 'negative' };
+    if (op === ':' && isZero(b)) return { error: 'zeroDivisor' };
+    return { problem: createProblem(op, format(a), format(b), places) };
   }
 
   // ---- Session ----
@@ -316,15 +525,25 @@ var StackyLogic = (function () {
       problem: problem, values: {},
       wrong: {},  // cells marked by the last check
       erased: {}, // marked cells that were erased and wait for a new digit
+      comma: null,       // key of the cell that the pupil's comma follows
+      commaWrong: false, // found by the last check
+      commaLast: false,  // the comma was the last thing entered, so Backspace removes it
       active: problem.steps[0], solved: false
     };
   }
 
-  // Place of the active cell in the writing order; a mark that is not needed sits between steps.
+  // Has the pupil entered anything that would be lost with this example?
+  function hasWork(session) {
+    return !session.solved && (Object.keys(session.values).length > 0 || session.comma !== null);
+  }
+
+  // Place of the active cell in the writing order; a cell that is not needed sits between steps.
   function stepIndex(session) {
     var steps = session.problem.steps;
-    var then = session.problem.cells[session.active].then;
-    return then ? steps.indexOf(then) - 0.5 : steps.indexOf(session.active);
+    var cells = session.problem.cells;
+    var key = session.active;
+    while (cells[key].then) key = cells[key].then;
+    return steps.indexOf(key) - (key === session.active ? 0 : 0.5);
   }
 
   // Next cell in school order that still needs attention; cells already filled in are skipped,
@@ -332,6 +551,8 @@ var StackyLogic = (function () {
   function nextCell(session) {
     var problem = session.problem;
     var here = stepIndex(session);
+    var then = problem.cells[session.active].then;
+    if (then && problem.cells[then].then && !session.values[then]) return then; // zeros at the end
     var later = problem.steps.filter(function (_, i) { return i > here; });
     function isWrong(key) { return session.wrong[key]; }
     function isEmpty(key) { return !session.values[key]; }
@@ -339,15 +560,71 @@ var StackyLogic = (function () {
     return later.find(isWrong) || later.find(isEmpty) || problem.steps.find(isNeeded) || session.active;
   }
 
-  // input: '0'..'9', or '.' for the borrow dot. Returns true if it was accepted.
+  // ---- The pupil's comma ----
+
+  function canHoldComma(problem, key) {
+    return Boolean(problem.comma) && key[0] === (problem.op === ':' ? 'q' : 'r');
+  }
+
+  // The cell that gets the comma typed now, or null. In a product it is the right edge of the cell
+  // at the cursor: digits are written from right to left. A quotient is written from left to right:
+  // the comma follows its last digit, or the digit at the cursor.
+  function commaTarget(session) {
+    var problem = session.problem;
+    if (!problem.comma) return null;
+    if (problem.op === '*') {
+      var key = session.active.replace(/^m/, 'r');
+      return canHoldComma(problem, key) ? key : null;
+    }
+    var here = stepIndex(session);
+    return problem.steps.filter(function (key, i) {
+      return i <= here && key[0] === 'q' && session.values[key];
+    }).pop() || null;
+  }
+
+  // The same place again removes the comma.
+  function toggleComma(session) {
+    var target = commaTarget(session);
+    if (!target) return false;
+    session.comma = session.comma === target ? null : target;
+    session.commaLast = session.comma !== null;
+    session.commaWrong = false;
+    return true;
+  }
+
+  function removeComma(session) {
+    session.comma = null;
+    session.commaLast = false;
+    session.commaWrong = false;
+  }
+
+  // Is it time for the comma, and it is not there?
+  function needsComma(session) {
+    var comma = session.problem.comma;
+    if (!comma || !comma.after || session.comma) return false;
+    return stepIndex(session) >= comma.from || isWritten(session);
+  }
+
+  // Are all the digits there?
+  function isWritten(session) {
+    return session.problem.steps.every(function (key) {
+      return session.values[key] || session.problem.cells[key].optional;
+    });
+  }
+
+  // input: '0'..'9', ',' or '.'. Both are the comma, but where a borrow dot can stand '.' is the
+  // dot; ',' is too if the numbers are whole. Returns true if it was accepted.
   function type(session, input) {
     if (session.solved) return false;
-    if (session.problem.cells[session.active].kind === 'borrow') {
-      if (input !== '.' && input !== '1') return false;
+    var inBorrow = session.problem.cells[session.active].kind === 'borrow';
+    if (inBorrow && (input === '.' || input === '1' || (input === ',' && !isDecimal(session.problem)))) {
       input = '1';
-    } else if (!/^[0-9]$/.test(input)) {
+    } else if (input === ',' || input === '.') {
+      return toggleComma(session);
+    } else if (inBorrow || !/^[0-9]$/.test(input)) {
       return false;
     }
+    session.commaLast = false;
     session.values[session.active] = input;
     var fixed = session.wrong[session.active] || session.erased[session.active];
     delete session.wrong[session.active];
@@ -363,6 +640,7 @@ var StackyLogic = (function () {
 
   function erase(session) {
     if (session.solved) return;
+    if (!session.values[session.active] && session.comma === session.active) removeComma(session);
     delete session.values[session.active];
     if (session.wrong[session.active]) session.erased[session.active] = true;
     delete session.wrong[session.active];
@@ -371,6 +649,9 @@ var StackyLogic = (function () {
   // Backspace: erase this cell, or step back and erase the previous one if this is empty.
   function backspace(session) {
     if (session.solved) return;
+    if (session.commaLast || (session.comma === session.active && !session.values[session.active])) {
+      return removeComma(session);
+    }
     if (!session.values[session.active]) {
       var previous = Math.ceil(stepIndex(session)) - 1;
       if (previous >= 0) session.active = session.problem.steps[previous];
@@ -381,6 +662,7 @@ var StackyLogic = (function () {
   function select(session, key) {
     if (!(key in session.problem.cells)) return false;
     session.active = key;
+    session.commaLast = false;
     return true;
   }
 
@@ -388,6 +670,7 @@ var StackyLogic = (function () {
   function move(session, direction) {
     var cells = session.problem.cells;
     var from = cells[session.active];
+    if (direction === 'down' && from.skip) return select(session, from.skip);
     var best = null;
     var bestDistance = Infinity;
     Object.keys(cells).forEach(function (key) {
@@ -409,7 +692,8 @@ var StackyLogic = (function () {
     return Boolean(value) && value !== cell.expected && !(value === '0' && !cell.expected);
   }
 
-  // Marks wrong cells and moves the cursor to the first cell to fix.
+  // Marks wrong cells and moves the cursor to the first cell to fix. A misplaced comma is found
+  // separately: comma is 'wrong', 'missing' (only when all digits are right) or ''.
   function check(session) {
     var problem = session.problem;
     var wrong = [];
@@ -427,9 +711,14 @@ var StackyLogic = (function () {
         session.wrong[key] = true;
       }
     });
-    session.solved = !wrong.length && !missing.length;
-    if (!session.solved) session.active = (wrong.length ? wrong : missing)[0];
-    return { solved: session.solved, wrong: wrong, missing: missing };
+    var digitsRight = !wrong.length && !missing.length;
+    var after = problem.comma && problem.comma.after;
+    session.commaWrong = session.comma !== null && session.comma !== after;
+    session.commaLast = false;
+    var comma = session.commaWrong ? 'wrong' : digitsRight && after && !session.comma ? 'missing' : '';
+    session.solved = digitsRight && !comma;
+    if (!digitsRight) session.active = (wrong.length ? wrong : missing)[0];
+    return { solved: session.solved, wrong: wrong, missing: missing, comma: comma };
   }
 
   // ---- Saving: the example with everything entered in it, and the level settings ----
@@ -441,13 +730,15 @@ var StackyLogic = (function () {
     var values = {};
     keys.forEach(function (key) { if (session.values[key]) values[key] = session.values[key]; });
     return JSON.stringify({
-      op: problem.op, a: problem.a, b: problem.b, values: values,
+      op: problem.op, a: problem.a, b: problem.b, places: problem.places, values: values,
+      comma: session.comma, commaWrong: session.commaWrong,
       wrong: keys.filter(function (key) { return session.wrong[key]; }),
       erased: keys.filter(function (key) { return session.erased[key]; }),
       active: session.active, solved: session.solved,
       settings: {
         digits: settings.digits, second: settings.second,
-        regroup: settings.regroup, remainder: settings.remainder
+        regroup: settings.regroup, remainder: settings.remainder,
+        decimals: settings.decimals, secondDecimal: settings.secondDecimal
       }
     });
   }
@@ -462,19 +753,28 @@ var StackyLogic = (function () {
     function number(value, min, max, otherwise) {
       return Number.isInteger(value) && value >= min && value <= max ? value : otherwise;
     }
+    var op = OPS.includes(saved.op) ? saved.op : '+';
     return {
-      op: OPS.includes(saved.op) ? saved.op : '+',
-      digits: number(saved.digits, 2, 5, 2),
-      second: number(saved.second, 1, 3, 1),
+      op: op,
+      digits: number(saved.digits, 2, LIMITS[op][0], 2),
+      second: number(saved.second, 1, 4, 1),
       regroup: saved.regroup !== false,
-      remainder: saved.remainder === true
+      remainder: saved.remainder === true,
+      decimals: number(saved.decimals, 0, 3, 0),
+      secondDecimal: saved.secondDecimal === true
     };
+  }
+
+  function parsePlaces(value) {
+    return Number.isInteger(value) && value > 0 && value <= MAX_PLACES ? value : 0;
   }
 
   // Returns null if the saved example itself is unusable; single damaged digits are left out.
   function parseSession(saved) {
-    if (!OPS.includes(saved.op) || !Number.isInteger(saved.a) || !Number.isInteger(saved.b)) return null;
-    var problem = ownProblem(saved.op, String(saved.a), String(saved.b)).problem;
+    // Earlier versions saved whole numbers, not texts.
+    function isNumber(value) { return typeof value === 'string' || Number.isInteger(value); }
+    if (!OPS.includes(saved.op) || !isNumber(saved.a) || !isNumber(saved.b)) return null;
+    var problem = ownProblem(saved.op, saved.a, saved.b, parsePlaces(saved.places), OLD_LIMIT).problem;
     if (!problem) return null;
     var session = createSession(problem);
     var values = objectOr(saved.values);
@@ -490,6 +790,10 @@ var StackyLogic = (function () {
         session.erased[key] = true;
       }
     });
+    if (Object.keys(problem.cells).includes(saved.comma) && canHoldComma(problem, saved.comma)) {
+      session.comma = saved.comma;
+      session.commaWrong = saved.commaWrong === true && saved.comma !== problem.comma.after;
+    }
     if (Object.keys(problem.cells).includes(saved.active)) session.active = saved.active;
     if (saved.solved === true) {
       var copy = Object.assign({}, session);
@@ -521,20 +825,30 @@ var StackyLogic = (function () {
       own: {
         op: OPS.includes(own.op) ? own.op : '+',
         texts: [0, 1].map(function (i) {
-          return typeof texts[i] === 'string' && /^\d{1,6}$/.test(texts[i]) ? texts[i] : '';
+          var digits = typeof texts[i] === 'string' && /^\d+,?\d*$/.test(texts[i]) ? texts[i] : '';
+          return digits.replace(',', '').length <= MAX_LENGTH ? digits : '';
         }),
+        places: parsePlaces(own.places),
         field: own.field === 1 ? 1 : 0
       }
     };
   }
 
   return {
-    MAX_DIGITS: MAX_DIGITS,
+    MAX_LENGTH: MAX_LENGTH,
+    MAX_PLACES: MAX_PLACES,
+    DEFAULT_PLACES: DEFAULT_PLACES,
+    digitLimit: digitLimit,
+    isDecimal: isDecimal,
     createProblem: createProblem,
     generateProblem: generateProblem,
     needsRegrouping: needsRegrouping,
     ownProblem: ownProblem,
     createSession: createSession,
+    hasWork: hasWork,
+    isWritten: isWritten,
+    canHoldComma: canHoldComma,
+    needsComma: needsComma,
     type: type,
     erase: erase,
     backspace: backspace,

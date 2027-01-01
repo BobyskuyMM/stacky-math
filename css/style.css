@@ -75,6 +75,9 @@ h1 { margin: 0 auto 0 4px; font-size: 21px; }
   top: calc(100% + 6px);
   right: 0;
   width: min(100%, 440px);
+  max-height: 72vh;
+  max-height: 72dvh; /* scrolls inside itself on a phone */
+  overflow-y: auto;
   padding: 14px;
   display: grid;
   gap: 12px;
@@ -82,6 +85,7 @@ h1 { margin: 0 auto 0 4px; font-size: 21px; }
   border: 2px solid var(--blue);
   border-radius: 12px;
 }
+#level .choice { justify-content: flex-end; }
 #level .choice span { flex: 1 1 180px; }
 #level p { color: var(--muted); font-size: 15px; }
 
@@ -133,8 +137,22 @@ main {
 .line.right { top: 0; bottom: -1px; right: -3px; width: 5px; }
 .line.left { top: 0; bottom: -1px; left: -3px; width: 5px; }
 
+/* A decimal comma stands on the line between two squares. Above the active square and its frame. */
+.comma {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 9%;
+  transform: translateX(50%);
+  font: 800 calc(var(--square) * .7)/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  pointer-events: none;
+}
+.solved .editable .comma { color: var(--good); }
+.comma.misplaced { color: var(--wrong); outline: 3px dashed var(--wrong); background: var(--wrong-bg); }
+
 .wrong { background: var(--wrong-bg); color: var(--wrong); outline: 3px dashed var(--wrong); outline-offset: -5px; }
-.wrong::after {
+.wrong::after, .misplaced::after {
   --size: min(20px, calc(var(--square) * .4));
   content: "?";
   position: absolute;
@@ -149,9 +167,10 @@ main {
   line-height: var(--size);
   text-align: center;
 }
+.misplaced::after { top: calc(-.9 * var(--size)); right: calc(50% - var(--size) / 2); }
 .active { background: var(--active); box-shadow: 0 0 0 3px var(--ink); z-index: 2; }
 .solved .editable { color: var(--good); }
-.solved .faded { opacity: .35; }
+.solved .faded > span, .comma.extra { opacity: .35; }
 
 /* ---- Multiplication table ---- */
 #table-grid { font-size: calc(var(--square) * .46); }
@@ -187,8 +206,7 @@ main {
 #confirm {
   position: absolute;
   z-index: 4;
-  top: 50%;
-  left: 50%;
+  inset: 50% auto auto 50%;
   transform: translate(-50%, -50%);
   width: min(94%, 400px);
   padding: 20px;
@@ -205,6 +223,9 @@ main {
 #confirm p { grid-column: 1 / -1; }
 #confirm button { min-height: 56px; }
 
+/* Asked from the level panel, which covers the right side: stand where its buttons were not. */
+#confirm.aside { inset: auto auto 8px 8px; transform: none; width: min(94%, 300px); }
+
 /* ---- Own example ---- */
 #own {
   display: flex;
@@ -220,10 +241,15 @@ main {
 #own:focus-visible { outline: none; }
 #own h2 { margin: 0; font-size: 24px; }
 .own-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px; }
-.number { width: 5.2em; min-height: 76px; padding: 4px; font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* wide enough for 10 digits and a comma in the smaller font of .long */
+.number { width: 208px; min-height: 76px; padding: 4px; font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.number.long { font-size: 29px; }
 .number[aria-pressed] { background: var(--paper); color: var(--ink); box-shadow: none; }
 .number.active { background: var(--active); box-shadow: 0 0 0 3px var(--ink); }
 #own-op button { min-width: 56px; min-height: 56px; }
+#own-places { justify-content: center; }
+#own-places span { font-weight: 600; }
+#own-places button { min-width: 56px; min-height: 56px; }
 #own-back { min-height: 56px; min-width: 140px; }
 
 #message {
@@ -253,7 +279,7 @@ main {
 }
 #pad button { min-height: 60px; padding: 0; grid-column: span 5; }
 #pad .digit { grid-column: span 2; font-size: 30px; font-weight: 600; }
-#dot:not([hidden]) + #erase { grid-column: span 3; }
+#comma:not([hidden]) ~ #erase, #dot:not([hidden]) ~ #erase { grid-column: span 3; }
 
 #sheet-pad {
   grid-area: pad;
@@ -287,7 +313,7 @@ main {
   #message { height: auto; }
   #pad { grid-template-columns: repeat(3, 1fr); }
   #pad button { min-height: min(72px, 11vh); grid-column: span 2; }
-  #pad .digit, #dot:not([hidden]) + #erase { grid-column: span 1; }
+  #pad .digit, #comma:not([hidden]) ~ #erase, #dot:not([hidden]) ~ #erase { grid-column: span 1; }
   #pad #check { grid-column: 1 / -1; }
 }
 /* The message needs room above the pad. */
@@ -323,6 +349,7 @@ main {
   .print-row { display: flex; break-inside: avoid; }
   #print .square { flex: none; width: var(--square); height: var(--square); border-color: #999; }
   #print .small { font-size: .7em; }
+  #print .comma { color: #000; }
   #print .line { background: none; border: 0 solid #000; }
   #print .under { bottom: -1px; height: 0; border-bottom-width: .6mm; }
   #print .left { left: -1px; width: 0; border-left-width: .6mm; }
@@ -352,6 +379,7 @@ main {
   header { gap: 6px; }
   header button { padding: 4px 8px; }
   #message { font-size: 16px; }
+  #level .choice span { flex-basis: 100px; }
   #pad button { min-height: 52px; }
   #sheet-pad { grid-template-columns: repeat(7, 1fr); gap: 4px; }
   #sheet-pad button { min-height: 46px; font-size: 24px; }
@@ -360,6 +388,7 @@ main {
   #tabs { width: 46px; }
   #tabs button { min-height: 46px; }
   #sheet { gap: 3px; }
-  .number { min-height: 60px; font-size: 32px; }
+  .number { width: 166px; min-height: 60px; font-size: 32px; }
+  .number.long { font-size: 23px; }
   #own { gap: 10px; }
 }

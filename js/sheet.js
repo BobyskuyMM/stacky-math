@@ -4,8 +4,9 @@
 // A book is { pages, current, text }, a page is { number, sheet, text, saved }. `text` is what the
 // storage is known to hold (null = nothing), `saved` are the cells in that text. A sheet has its
 // own cells, cursor, writing direction and undo history.
-// cells: "x,y" -> { text, small, under, left }. `small` is a carry digit or a dot, `under` the
-// horizontal line under the square, `left` the vertical line at its left edge (division bar).
+// cells: "x,y" -> { text, small, under, left, comma }. `small` is a carry digit or a dot, `under` the
+// horizontal line under the square, `left` the vertical line at its left edge (division bar), `comma`
+// a decimal comma on its right edge. Sheets of earlier versions may have a comma as `text`.
 // cells is never changed in place, so an undo step is just the previous object.
 var StackySheet = (function () {
   'use strict';
@@ -62,6 +63,7 @@ var StackySheet = (function () {
   // the pupil has chosen that square again.
   function write(sheet, symbol) {
     if (symbol.length !== 1 || !SYMBOLS.includes(symbol)) return false;
+    if (symbol === ',') return toggleComma(sheet);
     if (sheet.atEdge && cellAt(sheet, sheet.x, sheet.y).text) return false;
     var small = symbol === DOT || (sheet.small && /\d/.test(symbol));
     remember(sheet);
@@ -70,6 +72,17 @@ var StackySheet = (function () {
     if (small) return true;
     if (sheet.lineX === null) sheet.lineX = sheet.x;
     advance(sheet);
+    return true;
+  }
+
+  // The comma stands between two squares and the cursor stays. It follows the digit in this square;
+  // on an empty square it comes between the last written digit and the next one. Pressed again:
+  // removes it.
+  function toggleComma(sheet) {
+    var x = sheet.rtl || cellAt(sheet, sheet.x, sheet.y).text ? sheet.x : sheet.x - 1;
+    if (x < 0) return false;
+    remember(sheet);
+    patch(sheet, x, sheet.y, { comma: !cellAt(sheet, x, sheet.y).comma });
     return true;
   }
 
@@ -170,13 +183,18 @@ var StackySheet = (function () {
   function erase(sheet) {
     if (!sheet.cells[sheet.x + ',' + sheet.y]) return;
     remember(sheet);
-    patch(sheet, sheet.x, sheet.y, { text: '', under: false, left: false });
+    patch(sheet, sheet.x, sheet.y, { text: '', under: false, left: false, comma: false });
   }
 
-  // Erases the text here, or else the lines here; on an empty square goes one back and erases
-  // the text there.
+  // Erases the text here, or else the comma or the lines here; on an empty square goes one back and
+  // erases the text there. Writing to the right, the comma after that text goes first.
   function backspace(sheet) {
     var here = cellAt(sheet, sheet.x, sheet.y);
+    var before = cellAt(sheet, sheet.x - 1, sheet.y);
+    if (!here.text && (here.comma || (!sheet.rtl && before.comma))) {
+      remember(sheet);
+      return patch(sheet, here.comma ? sheet.x : sheet.x - 1, sheet.y, { comma: false });
+    }
     if (!here.text && (here.under || here.left)) return erase(sheet);
     var x = here.text ? sheet.x : clamp(sheet.x - step(sheet), COLS - 1);
     if (cellAt(sheet, x, sheet.y).text) {
@@ -293,7 +311,7 @@ var StackySheet = (function () {
       var known = typeof cell.text === 'string' && cell.text.length === 1 && SYMBOLS.includes(cell.text);
       patch(sheet, Number(at[1]), Number(at[2]), {
         text: known ? cell.text : '', small: cell.small === true,
-        under: cell.under === true, left: cell.left === true
+        under: cell.under === true, left: cell.left === true, comma: cell.comma === true
       });
     });
     if (Number.isInteger(saved.x) && Number.isInteger(saved.y)) select(sheet, saved.x, saved.y);
