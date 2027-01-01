@@ -11,7 +11,7 @@ var StackyBackup = (function (Sheet, Logic) {
   'use strict';
 
   var APP = 'stacky-math';
-  var FORMAT = 1;
+  var FORMAT = 2;                  // 2: the sign · on sheets, 9 and 10 above a column in subtraction
   var MAX_SIZE = 12 * 1024 * 1024; // 30 completely filled sheets are about half of this
   var MAX_NUMBER = 1000000;        // of a page; new pages get higher numbers, so leave room
 
@@ -75,7 +75,8 @@ var StackyBackup = (function (Sheet, Logic) {
     }
     if (!isObject(saved) || saved.app !== APP) return { error: 'foreign' };
     if (Number.isInteger(saved.format) && saved.format > FORMAT) return { error: 'newer' };
-    var pages = saved.format === FORMAT && readPages(saved.pages);
+    var known = Number.isInteger(saved.format) && saved.format >= 1;
+    var pages = known && readPages(saved.pages);
     var example = readExample(saved.example);
     if (!pages || !example) return { error: 'damaged' };
     var settings = isObject(saved.settings) ? saved.settings : {};

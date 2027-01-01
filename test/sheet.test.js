@@ -695,3 +695,13 @@ test('backspace and undo after a sign that stepped left', () => {
   play(s, '-278');
   assert.equal(row(s, 2, 4, 8), '_\u2212278', 'no second step');
 });
+
+test('the multiplication sign \u00b7 takes a square and moves on, unlike the dot above a digit', () => {
+  const s = S.create();
+  const x = s.x;
+  for (const symbol of ['3', S.TIMES_DOT, '4']) assert.ok(S.write(s, symbol));
+  assert.equal(s.x, x + 3);
+  assert.deepEqual(s.cells[`${x + 1},${s.y}`], { text: S.TIMES_DOT });
+  assert.deepEqual(S.parse(S.serialize(s)).cells, s.cells);
+  assert.notEqual(S.TIMES_DOT, S.DOT);
+});

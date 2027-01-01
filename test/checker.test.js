@@ -41,6 +41,20 @@ function marks(...rows) {
   return C.check(draw(...rows)).records.flatMap((r) => r.wrong).sort();
 }
 
+test('the sign \u00b7 is multiplication, in a row and in a column', () => {
+  const withDots = (...rows) => {
+    const cells = draw(...rows);
+    for (const cell of Object.values(cells)) if (cell.text === '\u00d7') cell.text = S.TIMES_DOT;
+    const result = C.check(cells);
+    return !result.checked ? 'none' : result.mistakes ? 'wrong' : 'right';
+  };
+  assert.equal(withDots('3*4=12'), 'right');
+  assert.equal(withDots('3*4=13'), 'wrong');
+  assert.equal(withDots('(1,5+2)*3=10,5'), 'right');
+  assert.equal(withDots(' 24', '* 3', '___', ' 72'), 'right');
+  assert.equal(withDots(' 24', '* 3', '___', ' 73'), 'wrong');
+});
+
 test('rows with an equals sign', () => {
   const right = ['2+3=5', '7-10=-3', '3*4=12', '12:4=3', '(1,5+2)*3-4:2=8,5', '2+3*4=14', '2+3=5=4+1', '5=2+3',
     '0,1+0,2=0,3', '1,50=1,5', '10:4=2,5', '-2+5=3', '((2+3)*2)=10', '2 + 3 = 5', '20-5-3=12', '24:4:2=3', '1:3=2:6',

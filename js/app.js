@@ -29,7 +29,7 @@
   var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
   var backTo = 'paper'; // view under the table
   var stepsChoice = ''; // the same as in STEPS_KEY, if the storage is switched off
-  var panel = '';       // open small window: 'menu', 'level', 'keys', 'notice' or ''
+  var panel = '';       // open small window: 'menu', 'level', 'keys', 'guide', 'about', 'notice' or ''
   var stepsPlace = 'side'; // where the list of steps opens: 'side', 'below' or 'cover' the paper
   var stepsCover = false;  // is it open in place 'cover'? There it is closed by the next key
   var knownExample = load(EXAMPLE_KEY); // what the storage is known to hold
@@ -206,6 +206,7 @@
     $('check').querySelector('use').setAttribute('href', '#i-' + mainIcon);
     $('dot').disabled = !extras.includes('dot');
     $('comma').disabled = !extras.includes('comma');
+    $('zero').textContent = extras.includes('ten') ? '10' : '0';
   }
 
   // ---- Small windows: the menu, the level, the list of keys, messages ----
@@ -246,6 +247,18 @@
     }
     addKeys('keys-example', T.keysExample);
     addKeys('keys-sheet', T.keysSheet);
+    function addSections(id, sections, folded) {
+      sections.forEach(function (section, i) {
+        var part = addElement($(id), folded ? 'details' : 'section', '');
+        if (folded) part.open = i === 0;
+        addElement(part, folded ? 'summary' : 'h3', '', section[0]);
+        section[1].forEach(function (text) { addElement(part, 'p', '', text); });
+      });
+    }
+    addSections('guide-text', T.guideSections, true);
+    addSections('about-text', T.aboutSections, false);
+    onTap('menu-guide', function () { openPanel('guide'); });
+    onTap('menu-about', function () { openPanel('about'); });
     onTap('open-menu', function () { openPanel('menu'); });
     onTap('open-level', function () { openPanel('level'); });
     onTap('menu-level', function () { openPanel('level'); });
@@ -380,6 +393,9 @@
       wrong ? T.cellWrong : []).join(', ');
   }
 
+  // A borrow mark as it looks: the dot, a number or both.
+  function shownMark(value) { return value === '1' ? S.DOT : value.replace('.', S.DOT); }
+
   // title: a word or two above the status; without it the number of the step stands there.
   function render(newStatus, title) {
     status = newStatus || '';
@@ -395,9 +411,10 @@
       var cell = problem.cells[key];
       var square = squares[cell.x + ',' + cell.y];
       var value = session.values[key] || '';
-      var shown = value && cell.kind === 'borrow' ? '\u2022' : value;
+      var shown = cell.kind === 'borrow' ? shownMark(value) : value;
       var wrong = Boolean(session.wrong[key]);
       P.setText(square, shown);
+      square.classList.toggle('number-mark', cell.kind === 'borrow' && /\d/.test(shown));
       square.classList.toggle('active', key === session.active && !session.solved);
       square.classList.toggle('wrong', wrong);
       square.classList.toggle('faded', session.solved && cell.optional && value === '0' &&
@@ -420,7 +437,7 @@
     $('message').classList.toggle('good', session.solved);
     renderSteps(progress, statusTitle, shownStatus || hint());
     setPad(session.solved ? T.next : T.check, session.solved ? 'right' : 'check',
-      [problem.op === '-' ? 'dot' : problem.comma ? 'comma' : '']);
+      [problem.op === '-' ? 'dot' : problem.comma ? 'comma' : '', active.kind === 'borrow' && !session.solved ? 'ten' : '']);
     P.reveal($('paper'), squares[active.x + ',' + active.y]);
     placeNotes();
   }
@@ -1156,7 +1173,9 @@
 
     function showVersion(offline) {
       var version = StackyVersion.number + ' (' + (StackyVersion.build || T.versionLocal) + ')';
-      $('version').textContent = fill(T.version, { version: version }) + (offline.ready ? '. ' + T.versionOffline : '');
+      ['version', 'about-version'].forEach(function (id) {
+        $(id).textContent = fill(T.version, { version: version }) + (offline.ready ? '. ' + T.versionOffline : '');
+      });
       $('menu-update').hidden = !offline.waiting;
       $('open-menu').classList.toggle('update', offline.waiting);
       $('open-menu').setAttribute('aria-label', offline.waiting ? T.updateReady : T.more);
@@ -1190,7 +1209,7 @@
     Object.keys(session.values).forEach(function (key) {
       var cell = problem.cells[key];
       var square = at(cell.x, cell.y);
-      square.text = cell.kind === 'borrow' ? S.DOT : session.values[key];
+      square.text = cell.kind === 'borrow' ? shownMark(session.values[key]) : session.values[key];
       square.small = cell.kind === 'borrow' || cell.kind === 'carry';
     });
     return {
@@ -1284,7 +1303,9 @@
     '+': '+', '-': '\u2212', '\u2212': '\u2212', '=': '=', '(': '(', ')': ')',
     '*': '\u00d7', '\u00d7': '\u00d7', 'x': '\u00d7', 'X': '\u00d7', '\u0445': '\u00d7', '\u0425': '\u00d7',
     ':': ':', '/': ':', '\u00f7': ':',
-    ',': ',', '\u0431': ',', '\u0411': ',', '.': S.DOT, '\u044e': S.DOT, '\u042e': S.DOT
+    ',': ',', '\u0431': ',', '\u0411': ',', '.': S.DOT, '\u044e': S.DOT, '\u042e': S.DOT,
+    // The key right of L; the last two are its Ukrainian letter.
+    '\u00b7': S.TIMES_DOT, ';': S.TIMES_DOT, '\u0436': S.TIMES_DOT, '\u0416': S.TIMES_DOT
   };
 
   // Each view has its own actions; keys without an action are left to the browser.
@@ -1381,6 +1402,8 @@
   }
 
   document.addEventListener('keydown', function (event) {
+    // While reading, the browser scrolls and opens sections; no key may write in the work below.
+    if ((panel === 'guide' || panel === 'about') && event.key !== 'Escape') return;
     // Ctrl+Z or Cmd+Z, also with the Ukrainian letter on that key.
     if (view === 'sheet' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
         ['z', '\u044f'].includes(event.key.toLowerCase())) {
@@ -1437,6 +1460,7 @@
     '1234567890'.split('').forEach(function (digit) {
       var button = addButton($('pad'), digit, '', function () { act('digit', digit); });
       button.className = 'digit';
+      if (digit === '0') button.id = 'zero'; // above a column in subtraction it writes 10
       button.style.setProperty('--place', digit === '0' ? 11 : digit);
       button.tabIndex = -1; // the keyboard already has these keys
       $('pad').insertBefore(button, $('comma'));
@@ -1452,10 +1476,10 @@
   // `tall` is the order in it, `low` the order in a low window, with signs next to the digits.
   function buildSheetPad() {
     var pad = $('sheet-pad');
-    var tall = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'erase', '+', '\u2212', '\u00d7', ':', '=', '(', ')',
-      'enter', 'underline', 'bar', 'small', 'dot', 'left', 'right', 'check'];
+    var tall = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'erase', '+', '\u2212', '\u00d7', S.TIMES_DOT,
+      ':', '=', '(', ')', 'small', 'dot', 'enter', 'underline', 'bar', 'left', 'right', 'check'];
     var low = ['1', '2', '3', '+', '\u2212', '(', '4', '5', '6', '\u00d7', ':', ')', '7', '8', '9', '=', 'enter',
-      'erase', ',', '0', 'small', 'dot', 'underline', 'bar', 'left', 'right', 'check'];
+      'erase', ',', '0', 'small', 'dot', 'underline', 'bar', S.TIMES_DOT, 'left', 'right', 'check'];
     var group;
 
     function add(name, text, label, action) {
@@ -1485,7 +1509,7 @@
     group = addElement(pad, 'div', 'keys-digits');
     symbols('1234567890', 'digit');
     group = addElement(pad, 'div', 'keys-signs');
-    symbols('+\u2212\u00d7:=()', 'sign');
+    symbols('+\u2212\u00d7' + S.TIMES_DOT + ':=()', 'sign');
     symbols(',', 'sign comma-key');
     tool('erase', '', T.eraseSquare, function () { onSheet(S.backspace); }, 'sign erase-key');
     group = addElement(pad, 'div', 'keys-marks');
@@ -1578,7 +1602,47 @@
     });
   }
 
+  // ---- Topics by grade: ready settings with names ----
+
+  var grade = L.TOPICS[0].grade; // whose topics are shown; the settings do not depend on it
+
+  function buildTopics() {
+    Object.keys(T.grades).forEach(function (name) {
+      addButton($('choice-grade'), T.grades[name], '', function () {
+        grade = name;
+        updateTopics();
+      }).dataset.grade = name;
+    });
+    L.TOPICS.forEach(function (topic) {
+      var name = T.topicNames[topic.id];
+      var button = addButton($('topics'), name, fill(T.topicLabel, { grade: T.grades[topic.grade], topic: name }), function () {
+        replaceExample(function () {
+          Object.assign(settings, topic.settings);
+          updateSettings();
+          startGenerated();
+          openPanel('level');
+          button.focus();
+        }, true);
+      });
+      button.dataset.topic = topic.id;
+    });
+  }
+
+  function updateTopics() {
+    var chosen = L.topicOf(settings);
+    $('choice-grade').querySelectorAll('button').forEach(function (button) {
+      button.setAttribute('aria-pressed', String(button.dataset.grade === grade));
+    });
+    $('topics').querySelectorAll('button').forEach(function (button, i) {
+      button.hidden = L.TOPICS[i].grade !== grade;
+      button.setAttribute('aria-pressed', String(L.TOPICS[i] === chosen));
+    });
+  }
+
   function updateSettings() {
+    var chosen = L.topicOf(settings);
+    if (chosen) grade = chosen.grade;
+    updateTopics();
     var twoNumbers = settings.op === '*' || settings.op === ':';
     var limit = L.digitLimit(settings.op, 0);
     settings.digits = Math.min(settings.digits, limit);
@@ -1620,6 +1684,7 @@
     buildChoice('choice-decimals', 'decimals', [{ value: 0, text: T.without }].concat(numbers(1, 3)), true);
     buildChoice('choice-secondDecimal', 'secondDecimal',
       [{ value: false, text: T.wholeNumber }, { value: true, text: T.decimalNumber }], true);
+    buildTopics();
     buildChoice('choice-regroup', 'regroup', withOrWithout, true);
     buildChoice('choice-remainder', 'remainder', withOrWithout, true);
     updateSettings();

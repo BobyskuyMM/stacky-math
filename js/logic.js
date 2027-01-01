@@ -8,7 +8,7 @@
 //               when that cell is filled in, `extra` = not needed once the answer is known
 //   lines       [{ y, from, to }]  horizontal lines under row y
 //   bar         { x, from, to }    vertical line at the right edge of column x (division only)
-//   cells       key -> { x, y, kind, place, expected, optional, related, then, skip }
+//   cells       key -> { x, y, kind, place, expected, optional, related, then, skip, accepts }
 //   steps       cell keys in the order a pupil writes them
 //   comma       null, or { after, from } if the pupil places the comma in the answer: the key of the
 //               cell it follows (null = the answer is whole) and the index in steps when it is due
@@ -16,7 +16,8 @@
 //               keys = the steps that belong to it; `calculate` needs the other fields
 // `related` are the squares the pupil looks at while filling the cell. `then` is set on cells
 // that are not needed, and so not in steps: the key where writing continues after them. `skip` is
-// where the down arrow leads from an optional cell. `place` is 0 for ones, -1 for tenths.
+// where the down arrow leads from an optional cell. `accepts` (borrow marks only) are all the right
+// marks, see borrowMarks. `place` is 0 for ones, -1 for tenths.
 //
 // Numbers are texts with a comma ("2,398"); all arithmetic is on digits and whole numbers.
 var StackyLogic = (function () {
@@ -132,6 +133,17 @@ var StackyLogic = (function () {
     });
   }
 
+  // What may be written above a column in subtraction: '1' = the dot, a ten was borrowed from here;
+  // '10' = ten was borrowed for this column; '.10' = both; '9' = the same as both, ten less one.
+  var BORROW_MARKS = /^(1|9|10|\.10)$/;
+
+  function borrowMarks(lends, receives) {
+    return [].concat(lends ? '1' : [], receives ? '10' : [], lends && receives ? ['9', '.10'] : []);
+  }
+
+  // Does this mark say that a ten was borrowed from its column?
+  function isLent(mark) { return mark === '1' || mark === '9' || mark === '.10'; }
+
   // ---- Addition and subtraction: marks, two numbers, result ----
   // Columns are counted from the right: 0 = the last digit. Comma stands under comma and is printed
   // in the answer too. Keys: "r<col>" result, "m<col>" mark, "a<col>" and "b<col>" a zero that may
@@ -185,8 +197,10 @@ var StackyLogic = (function () {
       var x = width - col;
       var column = [[x, 0], [x, 1], [x, 2], [x, 3]];
       // An extra leading column ("99 + 1") is written straight into the answer, without a mark.
-      if (col > 0 && col < operandWidth) {
+      // The last column lends nothing, but the pupil may write 10 above it.
+      if (col < operandWidth && (col > 0 || !plus)) {
         addMark(problem, plus ? 'carry' : 'borrow', col, col - frac, x, carries[col], column);
+        if (!plus) problem.cells['m' + col].accepts = borrowMarks(carries[col], carries[col + 1]);
       }
       if (col < operandWidth) {
         startStage(problem, 'column', col - frac, {
@@ -554,6 +568,40 @@ var StackyLogic = (function () {
     return { problem: createProblem(op, format(a), format(b), places) };
   }
 
+  // ---- Topics by grade ----
+  // Each is a level under the name that a pupil knows from school. `settings` has only what matters for
+  // the operation; the other settings stay as they are.
+
+  function topic(id, grade, op, settings) {
+    return { id: id, grade: grade, settings: Object.assign({ op: op }, settings) };
+  }
+  var TOPICS = [
+    topic('add', '4', '+', { digits: 5, decimals: 0, regroup: true }),
+    topic('subtract', '4', '-', { digits: 5, decimals: 0, regroup: true }),
+    topic('multiply1', '4', '*', { digits: 4, second: 1, decimals: 0 }),
+    topic('multiply2', '4', '*', { digits: 3, second: 2, decimals: 0 }),
+    topic('divide1', '4', ':', { digits: 4, second: 1, decimals: 0, remainder: false }),
+    topic('divideRest', '4', ':', { digits: 4, second: 1, decimals: 0, remainder: true }),
+    topic('divide2', '4', ':', { digits: 5, second: 2, decimals: 0, remainder: false }),
+    topic('multiply3', '5', '*', { digits: 4, second: 3, decimals: 0 }),
+    topic('divide3', '5', ':', { digits: 6, second: 3, decimals: 0, remainder: false }),
+    topic('addDecimals', '5', '+', { digits: 4, decimals: 2, regroup: true }),
+    topic('subtractDecimals', '5', '-', { digits: 4, decimals: 2, regroup: true }),
+    topic('multiplyDecimals', '5', '*', { digits: 3, second: 2, decimals: 1, secondDecimal: true }),
+    topic('divideDecimalByWhole', '5', ':', { digits: 4, second: 1, decimals: 2, secondDecimal: false }),
+    topic('divideByDecimal', '5', ':', { digits: 4, second: 2, decimals: 1, secondDecimal: true }),
+    topic('subtractLong', '6', '-', { digits: 6, decimals: 3, regroup: true }),
+    topic('multiplyLong', '6', '*', { digits: 4, second: 3, decimals: 2, secondDecimal: true }),
+    topic('divideLong', '6', ':', { digits: 5, second: 2, decimals: 3, secondDecimal: true })
+  ];
+
+  // The topic that these settings are, or null.
+  function topicOf(settings) {
+    return TOPICS.find(function (topic) {
+      return Object.keys(topic.settings).every(function (name) { return topic.settings[name] === settings[name]; });
+    }) || null;
+  }
+
   // ---- Session ----
 
   function createSession(problem) {
@@ -649,12 +697,17 @@ var StackyLogic = (function () {
   }
 
   // input: '0'..'9', ',' or '.'. Both are the comma, but where a borrow dot can stand '.' is the
-  // dot; ',' is too if the numbers are whole. Returns true if it was accepted.
+  // dot; ',' is too if the numbers are whole. There '9' is a 9 and '0' a 10 (one key, because '1' is the
+  // dot); a dot and a 10 in the same cell are kept both. Returns true if it was accepted.
   function type(session, input) {
     if (session.solved) return false;
     var inBorrow = session.problem.cells[session.active].kind === 'borrow';
     if (inBorrow && (input === '.' || input === '1' || (input === ',' && !isDecimal(session.problem)))) {
-      input = '1';
+      input = borrowMark(session, '1', '10');
+    } else if (inBorrow && input === '0') {
+      input = borrowMark(session, '10', '1');
+    } else if (inBorrow && input === '9') {
+      // written as it is
     } else if (input === ',' || input === '.') {
       return toggleComma(session);
     } else if (inBorrow || !/^[0-9]$/.test(input)) {
@@ -672,6 +725,12 @@ var StackyLogic = (function () {
     });
     if (!done) session.active = nextCell(session);
     return true;
+  }
+
+  // The mark to write: with the other one that is already there, unless that has been marked as wrong.
+  function borrowMark(session, mark, other) {
+    var written = session.values[session.active];
+    return !session.wrong[session.active] && (written === other || written === '.10') ? '.10' : mark;
   }
 
   function erase(session) {
@@ -725,6 +784,7 @@ var StackyLogic = (function () {
 
   // A zero where no mark is needed is not a mistake.
   function isMistake(cell, value) {
+    if (cell.accepts) return Boolean(value) && !cell.accepts.includes(value);
     return Boolean(value) && value !== cell.expected && !(value === '0' && !cell.expected);
   }
 
@@ -792,9 +852,12 @@ var StackyLogic = (function () {
     var digit = values['r' + stage.col];
     if (!digit) return null;
     var terms = stage.terms.slice();
-    var markIn = Number(values[inKey] || 0);
-    var markOut = Number(values[outKey] || 0);
-    var skipped = [inKey, outKey].some(function (key) { return cells[key] && cells[key].expected && !values[key]; });
+    function markAt(key) { return op === '-' ? Number(isLent(values[key])) : Number(values[key] || 0); }
+    var markIn = markAt(inKey);
+    var markOut = markAt(outKey);
+    var skipped = [inKey, outKey].some(function (key) {
+      return cells[key] && cells[key].expected && !(op === '-' ? markAt(key) : values[key]);
+    });
     if (op === '-') {
       var top = terms[0] + 10 * markOut - markIn;
       terms[1] = terms[1] || 0;
@@ -924,7 +987,7 @@ var StackyLogic = (function () {
     Object.keys(problem.cells).forEach(function (key) {
       var cell = problem.cells[key];
       var value = values[key];
-      if (typeof value === 'string' && (cell.kind === 'borrow' ? /^1$/ : /^[0-9]$/).test(value)) {
+      if (typeof value === 'string' && (cell.kind === 'borrow' ? BORROW_MARKS : /^[0-9]$/).test(value)) {
         session.values[key] = value;
         if (wrong.includes(key) && isMistake(cell, value)) session.wrong[key] = true;
       } else if (erased.includes(key)) {
@@ -979,6 +1042,8 @@ var StackyLogic = (function () {
     MAX_LENGTH: MAX_LENGTH,
     MAX_PLACES: MAX_PLACES,
     DEFAULT_PLACES: DEFAULT_PLACES,
+    TOPICS: TOPICS,
+    topicOf: topicOf,
     digitLimit: digitLimit,
     isDecimal: isDecimal,
     createProblem: createProblem,

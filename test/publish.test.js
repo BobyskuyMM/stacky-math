@@ -27,7 +27,9 @@ test('the service worker knows the version and the right hash of every file', (t
 
 test('everything the page, the styles and the manifest refer to works offline', (t) => {
   const { read, files } = published(t);
-  const links = [...read('index.html').toString().matchAll(/(?:href|src)="([^"#]+)"/g)].map((m) => m[1]);
+  // Links that the reader may open are not files of the app; everything the page loads is.
+  const html = read('index.html').toString().replace(/<a href="https:[^>]*>/g, '');
+  const links = [...html.matchAll(/(?:href|src)="([^"#]+)"/g)].map((m) => m[1]);
   const fonts = [...read('css/style.css').toString().matchAll(/url\(([^)]+)\)/g)].map((m) => `css/${m[1]}`);
   const icons = JSON.parse(read('manifest.webmanifest')).icons.map((icon) => icon.src);
   assert.ok(links.length > 10 && fonts.length && icons.length);

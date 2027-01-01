@@ -36,6 +36,8 @@
     <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.2h8"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 16v4h16v-4"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-guide" viewBox="0 0 24 24"><path d="M12 6.5C9.5 4.8 6.5 4.5 3.5 5v13.5c3-.5 6-.2 8.5 1.5 2.5-1.7 5.5-2 8.5-1.5V5c-3-.5-6-.2-8.5 1.5zM12 6.5V20"/></symbol>
+    <symbol id="i-about" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11.5v5M12 7.8h.01"/></symbol>
     <symbol id="i-steps" viewBox="0 0 24 24"><path d="M4 6.5l1.5 1.5L8.5 5M4 16.5l1.5 1.5 3-3M12 7h8M12 17h8"/></symbol>
     <symbol id="i-underline" viewBox="0 0 24 24"><text x="12" y="14" font-size="14">27</text><path d="M3 19h18" stroke-width="2.8"/></symbol>
     <symbol id="i-bar" viewBox="0 0 24 24"><text x="4.5" y="12" font-size="12">8</text><path d="M11 3v17M11 13h10" stroke-width="2.6"/><text x="17" y="10.5" font-size="11">2</text></symbol>
@@ -153,6 +155,8 @@
     <button type="button" id="menu-keys"><svg><use href="#i-keys"/></svg><span data-t="keys"></span></button>
     <button type="button" id="menu-save"><svg><use href="#i-save"/></svg><span data-t="backupSave"></span></button>
     <button type="button" id="menu-open"><svg><use href="#i-open"/></svg><span data-t="backupOpen"></span></button>
+    <button type="button" id="menu-guide"><svg><use href="#i-guide"/></svg><span data-t="guide"></span></button>
+    <button type="button" id="menu-about"><svg><use href="#i-about"/></svg><span data-t="about"></span></button>
     <button type="button" id="menu-update" hidden><svg><use href="#i-next"/></svg><span data-t="update"></span></button>
     <p id="version"></p>
     <input type="file" id="backup-file" hidden>
@@ -165,6 +169,8 @@
   </div>
   <div id="level" class="pop middle" role="dialog" aria-modal="true" aria-labelledby="level-title" hidden>
     <div class="bar"><h2 id="level-title" data-t="levelTitle"></h2><button type="button" class="close" data-t-label="close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="choice" id="choice-grade" role="group" data-t-label="grade"><span data-t="grade"></span></div>
+    <div id="topics" role="group" data-t-label="topics"></div>
     <div class="choice" id="choice-digits" role="group" aria-labelledby="digits-label"><span id="digits-label"></span></div>
     <div class="choice" id="choice-second" role="group" data-t-label="digitsSecond"><span data-t="digitsSecond"></span></div>
     <div class="choice" id="choice-decimals" role="group" aria-labelledby="decimals-label"><span id="decimals-label"></span></div>
@@ -178,6 +184,18 @@
     <dl id="keys-example"></dl>
     <h3 data-t="keysSheetTitle"></h3>
     <dl id="keys-sheet"></dl>
+  </div>
+  <div id="guide" class="pop middle reading" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
+    <div class="bar"><h2 id="guide-title" data-t="guide"></h2><button type="button" class="close" data-t-label="close"><svg><use href="#i-close"/></svg></button></div>
+    <div id="guide-text"></div>
+  </div>
+  <div id="about" class="pop middle reading" role="dialog" aria-modal="true" aria-labelledby="about-title" hidden>
+    <div class="bar"><h2 id="about-title" data-t="about"></h2><button type="button" class="close" data-t-label="close"><svg><use href="#i-close"/></svg></button></div>
+    <p id="about-version"></p>
+    <div id="about-text"></div>
+    <p><a href="https://github.com/BobyskuyMM/stacky-math" target="_blank" rel="noopener noreferrer" data-t="aboutSource"></a></p>
+    <p><a href="https://github.com/BobyskuyMM/stacky-math/issues" target="_blank" rel="noopener noreferrer" data-t="aboutIssues"></a></p>
+    <p data-t="aboutLinksNote"></p>
   </div>
   <div id="table" class="pop middle" role="dialog" aria-modal="true" aria-labelledby="table-title" hidden>
     <div class="bar"><div><h2 id="table-title" class="unseen" data-t="tableLabel"></h2><p class="hint" role="status"></p><p class="status"></p></div><button type="button" id="close-table" data-t-label="close"><svg><use href="#i-close"/></svg></button></div>

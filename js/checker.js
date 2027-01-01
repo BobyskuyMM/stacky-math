@@ -127,7 +127,17 @@ var StackyChecker = (function (Sheet) {
   // that were checked, `records` is [{ right, keys, wrong, commas }]: squares of the record (the last one is
   // the end of the answer), of wrong digits and of digits with a misplaced comma.
 
+  // The sign · is read as ×.
+  function withOneTimesSign(cells) {
+    var copy = Object.assign({}, cells);
+    Object.keys(copy).forEach(function (key) {
+      if (copy[key].text === Sheet.TIMES_DOT) copy[key] = Object.assign({}, copy[key], { text: TIMES });
+    });
+    return copy;
+  }
+
   function check(cells) {
+    cells = withOneTimesSign(cells);
     var page = { cells: cells, taken: {}, used: {}, records: [] };
     findBars(page).forEach(function (bar) { checkDivision(page, bar); });
     checkColumns(page);

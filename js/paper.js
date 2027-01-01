@@ -86,6 +86,7 @@ var StackyPaper = (function () {
   }
 
   function setText(square, text) {
+    square.classList.toggle('dot', text === '\u2022'); // stands over the digit below
     square.querySelector('span').textContent = text;
   }
 

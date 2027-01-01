@@ -90,7 +90,11 @@ test('a cut off file is damaged at every length', () => {
 });
 
 test('a file of a newer format is not guessed at', () => {
-  assert.deepEqual(edited((data) => { data.format = 2; }), { error: 'newer' });
+  assert.deepEqual(edited((data) => { data.format = 3; }), { error: 'newer' });
+});
+
+test('files of the first format still open', () => {
+  assert.equal(edited((data) => { data.format = 1; }).error, undefined);
 });
 
 test('anything that would be left out makes the whole file damaged', () => {

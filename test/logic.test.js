@@ -335,7 +335,74 @@ test('check on an unfinished example reports and selects the first empty cell', 
   assert.equal(s.active, 'r1');
 });
 
-test('borrow cell accepts only the dot or 1', () => {
+// What the check says about one mark of a - b, next to a right answer.
+function checkMark(a, b, col, ...keys) {
+  const s = L.createSession(L.createProblem('-', a, b));
+  s.problem.steps.forEach((key) => { if (key[0] === 'r') s.values[key] = s.problem.cells[key].expected; });
+  for (const key of keys) {
+    L.select(s, 'm' + col);
+    assert.ok(L.type(s, key));
+  }
+  const result = L.check(s);
+  assert.deepEqual(result.wrong, result.solved ? [] : ['m' + col]);
+  return [s.values['m' + col], result.solved];
+}
+
+test('9 and 10 above a column, as in textbooks, are right where a ten was borrowed', () => {
+  assert.deepEqual(checkMark(502, 137, 0, '0'), ['10', true]);
+  assert.deepEqual(checkMark(502, 137, 1, '9'), ['9', true]);
+  assert.deepEqual(checkMark(502, 137, 1, '0'), ['10', true]);
+  assert.deepEqual(checkMark(502, 137, 2, '.'), ['1', true]);
+  for (const keys of ['.0', '0.']) assert.deepEqual(checkMark(532, 178, 1, ...keys), ['.10', true], keys);
+  assert.deepEqual(checkMark('5,02', '1,37', 1, '9'), ['9', true]);
+});
+
+test('9 and 10 in a wrong place are marked', () => {
+  assert.deepEqual(checkMark(502, 137, 2, '9'), ['9', false]);
+  assert.deepEqual(checkMark(502, 137, 2, '0'), ['10', false]);
+  assert.deepEqual(checkMark(502, 137, 2, '.', '0'), ['.10', false]);
+  assert.deepEqual(checkMark(502, 137, 0, '9'), ['9', false]);
+  assert.deepEqual(checkMark(502, 137, 0, '.'), ['1', false]);
+  assert.deepEqual(checkMark(58, 17, 0, '0'), ['10', false]);
+  const s = L.createSession(L.createProblem('-', 502, 137));
+  typeAll(s, '5969');
+  assert.deepEqual(L.check(s).wrong, ['m2']);
+  typeAll(s, '.');
+  assert.equal(s.values.m2, '1', 'a wrong mark is replaced, not added to');
+});
+
+test('writing goes on after 9 and 10, and they are saved', () => {
+  const s = L.createSession(L.createProblem('-', 502, 137));
+  L.select(s, 'm0');
+  typeAll(s, '0');
+  assert.equal(s.active, 'r0');
+  typeAll(s, '596.3');
+  const settings = L.parse('').settings;
+  const restored = L.parse(L.serialize(s, settings)).session;
+  assert.deepEqual(restored.values, { m0: '10', r0: '5', m1: '9', r1: '6', m2: '1', r2: '3' });
+  assert.ok(L.check(restored).solved);
+  assert.deepEqual(L.progress(s).stages.slice(0, 3).map((stage) => stage.calculation),
+    [['12 \u2212 7', '5'], ['9 \u2212 3', '6'], ['4 \u2212 1', '3']].map(([left, right]) => ({ form: 'equals', left, right })));
+});
+
+test('topics by grade are levels that give examples of their kind', () => {
+  const rng = seeded(9);
+  const defaults = L.parse('').settings;
+  for (const topic of L.TOPICS) {
+    const settings = { ...defaults, ...topic.settings };
+    assert.equal(L.topicOf(settings), topic, topic.id);
+    for (let i = 0; i < 40; i++) {
+      const problem = L.generateProblem(settings, rng);
+      assert.equal(problem.op, settings.op);
+      const restored = L.parse(L.serialize(L.createSession(problem), settings));
+      assert.equal(restored.session.problem.a, problem.a);
+      assert.deepEqual(restored.settings, settings);
+    }
+  }
+  assert.equal(L.topicOf({ ...defaults, digits: 7 }), null);
+});
+
+test('borrow cell accepts only the dot, 1, 9 and 0 for 10', () => {
   const s = L.createSession(L.createProblem('-', 52, 17));
   typeAll(s, '5');
   assert.equal(L.type(s, '3'), false);

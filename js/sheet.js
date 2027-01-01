@@ -20,7 +20,8 @@ var StackySheet = (function () {
   var COLS = 40;
   var ROWS = 60;
   var DOT = '\u2022';
-  var SYMBOLS = '0123456789+\u2212\u00d7:=,()' + DOT;
+  var TIMES_DOT = '\u00b7'; // the multiplication sign in a line; DOT stands above a digit
+  var SYMBOLS = '0123456789+\u2212\u00d7:=,()' + TIMES_DOT + DOT;
   var START = { x: 6, y: 1 }; // room on the left for an answer longer than the numbers
   var MAX_UNDO = 200;
   var MAX_PAGES = 30;
@@ -173,7 +174,10 @@ var StackySheet = (function () {
 
   // ---- Columns of numbers ----
 
-  var COLUMN_SIGNS = '+\u2212\u00d7';
+  var COLUMN_SIGNS = '+\u2212\u00d7' + TIMES_DOT;
+
+  // Both multiplication signs mean the same.
+  function signOf(text) { return text === TIMES_DOT ? '\u00d7' : text; }
 
   function isWritten(cell) { return Boolean(cell && cell.text && !cell.small); }
 
@@ -195,11 +199,11 @@ var StackySheet = (function () {
     var row = { y: y, from: first, to: last, sign: '', plain: true, bar: false };
     for (x = first; x <= last + 1; x++) if (at(x) && at(x).left) row.bar = true;
     if (COLUMN_SIGNS.includes(at(first).text)) {
-      row.sign = at(first).text;
+      row.sign = signOf(at(first).text);
       do row.from++; while (row.from <= last && !isWritten(at(row.from)));
     } else {
       for (x = first - 1; x >= Math.min(first, from) - 3 && !isWritten(at(x));) x--;
-      if (isWritten(at(x)) && COLUMN_SIGNS.includes(at(x).text) && !isWritten(at(x - 1))) row.sign = at(x).text;
+      if (isWritten(at(x)) && COLUMN_SIGNS.includes(at(x).text) && !isWritten(at(x - 1))) row.sign = signOf(at(x).text);
     }
     if (row.from > last) return null; // only a sign
     for (x = row.from; x <= last; x++) {
@@ -566,7 +570,7 @@ var StackySheet = (function () {
   }
 
   return {
-    COLS: COLS, ROWS: ROWS, DOT: DOT, MAX_PAGES: MAX_PAGES,
+    COLS: COLS, ROWS: ROWS, DOT: DOT, TIMES_DOT: TIMES_DOT, MAX_PAGES: MAX_PAGES,
     create: create,
     write: write,
     skip: advance,

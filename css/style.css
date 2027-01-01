@@ -173,7 +173,7 @@ main {
   border-width: 0 1px 1px 0;
 }
 .editable { background: var(--soft); color: var(--pen); cursor: pointer; }
-.carry { font-size: .62em; }
+.carry, .number-mark { font-size: .62em; }
 .related { background: var(--related); }
 
 /* Written lines lie exactly on the lines of the paper. */
@@ -308,6 +308,9 @@ main {
 #sheet-grid .square { color: var(--pen); cursor: pointer; }
 #sheet-grid .line { background: var(--pen); }
 #sheet-grid .small { font-size: .62em; }
+/* Large and low, close to the digit below: the sign · is small and in the middle. */
+#sheet-grid .dot { font-size: 1em; }
+.dot > span { transform: translateY(.22em); }
 /* The arrow in the active square shows where the writing goes. */
 #sheet-grid .active::before { content: "\2192"; position: absolute; right: 5px; bottom: 4px; color: var(--ink); font: 700 15px/1 system-ui, sans-serif; }
 #sheet-grid.rtl .active::before { content: "\2190"; right: auto; left: 5px; }
@@ -382,6 +385,7 @@ main {
 .bigger { font-size: 19px; }
 
 #menu { top: 66px; right: var(--gap); width: min(330px, 100vw - 24px); gap: 2px; padding: 12px; }
+#menu { max-height: calc(100vh - 78px); max-height: calc(100dvh - 78px); }
 #menu button { min-height: 52px; }
 #menu > button { justify-content: flex-start; padding: 0 12px; white-space: normal; text-align: left; }
 #menu .menu-row { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 12px; }
@@ -396,7 +400,23 @@ main {
 #notice-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 14px; }
 #notice-actions:empty { display: none; }
 #level .choice { justify-content: flex-end; }
-#level .choice span { flex: 1 1 160px; }
+#level .choice span { flex: 1 1 148px; }
+#topics { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+#topics button { min-height: 48px; padding: 4px 12px; background: var(--soft); white-space: normal; line-height: 1.2; }
+#topics button[aria-pressed="true"] { background: var(--desk); color: #fff; }
+
+/* The instruction and the page about the program: text that scrolls under its title. */
+.pop.reading { display: block; padding: 0; overscroll-behavior: contain; font-size: 17px; font-weight: 400; line-height: 1.5; }
+.reading .bar { position: sticky; z-index: 1; top: 0; padding: 14px 22px; background: var(--page); border-bottom: 1px solid var(--line); }
+.reading p { margin: 0 22px 10px; }
+.reading h3 { margin: 18px 22px 6px; font-size: 20px; }
+.reading > p:last-child { padding-bottom: 14px; }
+.reading #about-version { margin-top: 14px; color: var(--muted); }
+.reading summary { min-height: 52px; padding: 12px 22px; font-size: 18px; font-weight: 600; cursor: pointer; }
+.reading summary:focus-visible { outline-offset: -3px; }
+.reading details { border-bottom: 1px solid var(--line); }
+.reading details[open] { padding-bottom: 8px; }
+.reading a { display: inline-block; padding: 12px 0; color: var(--pen); font-weight: 600; }
 
 #keys dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; align-items: center; font-weight: 400; }
 kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: var(--soft); font: 600 15px var(--sans); }
@@ -462,14 +482,14 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   #pad #dot { order: 12; }
   #pad .digit:not(.sign) { order: var(--place); }
 
-  /* One grid of 12: three digits, four signs or two marks in a row. */
+  /* One grid of 12: three digits, four signs, and two or three marks in a row. */
   #sheet-pad { grid-template-columns: repeat(12, 1fr); gap: 8px; }
   #sheet-pad > div { display: contents; }
   #sheet-pad button { min-height: clamp(56px, 7.4vh, 62px); order: var(--tall); grid-column: span 3; }
   #sheet-pad :is(.digit, .comma-key, .erase-key) { grid-column: span 4; }
   #sheet-pad .mark { grid-column: span 6; }
   #sheet-pad .way { flex-direction: row; gap: 9px; font-size: 16px; }
-  #sheet-pad #sheet-enter { grid-column: span 3; }
+  #sheet-pad :is(#sheet-small, #sheet-dot, #sheet-enter) { grid-column: span 4; }
   #sheet-pad #sheet-check { grid-column: 1 / -1; flex-direction: row; gap: 9px; font-size: 18px; }
 }
 /* The card with the level needs room above the keys; the same is in the menu. */
@@ -529,8 +549,7 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   #sheet-pad { grid-template-columns: repeat(7, 1fr); gap: 5px; }
   #sheet-pad > div { display: contents; }
   #sheet-pad button { min-height: 46px; font-size: 24px; }
-  #sheet-pad .mark:not(#sheet-check) span, #sheet-pad #sheet-check svg { display: none; }
-  #sheet-pad #sheet-check { grid-column: span 2; font-size: 14px; }
+  #sheet-pad .mark span { display: none; }
 }
 @media (max-width: 429px) {
   #open-steps span { display: none; } /* the hint needs the width */
@@ -547,7 +566,6 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   #pad #check svg { display: none; }
   #own-head h2 { font-size: 17px; }
   #sheet-pad { grid-template-columns: repeat(6, 1fr); }
-  #sheet-pad #sheet-enter { grid-column: span 2; }
   #sheet-pad #sheet-check { grid-column: span 3; }
 }
 
@@ -556,9 +574,9 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   main:has(#sheet-pad:not([hidden])) { grid-template-columns: 64px minmax(0, 1fr) clamp(300px, 36vw, 372px); }
   #sheet-pad { grid-template-columns: repeat(6, 1fr); gap: 6px; }
   #sheet-pad :is(button, .digit, .comma-key, .erase-key, .mark) { grid-column: auto; order: var(--place); }
-  #sheet-pad #sheet-enter { grid-column: auto; }
+  #sheet-pad :is(#sheet-small, #sheet-dot, #sheet-enter) { grid-column: auto; }
   #sheet-pad .mark:not(#sheet-check) span, #sheet-pad #sheet-check svg { display: none; }
-  #sheet-pad .mark.way, #sheet-pad #sheet-check { grid-column: span 2; }
+  #sheet-pad #sheet-check { grid-column: span 3; }
   #sheet-pad #sheet-check { font-size: 15px; }
 }
 @media (min-width: 640px) and (max-height: 560px) and (orientation: landscape) {
@@ -630,6 +648,7 @@ kbd { display: inline-block; padding: 3px 9px; border-radius: 5px; background: v
   .print-row { display: flex; break-inside: avoid; }
   #print .square { flex: none; width: var(--square); height: var(--square); border-color: #999; }
   #print .small { font-size: .7em; }
+  #print .dot { font-size: 1em; }
   #print .comma { bottom: 9%; font: 800 calc(var(--square) * .7)/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #000; }
   #print .line { background: none; border: 0 solid #000; }
   #print .under { bottom: -1px; height: 0; border-bottom-width: .6mm; }
