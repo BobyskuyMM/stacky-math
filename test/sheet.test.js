@@ -492,3 +492,206 @@ test('commas are saved, and old sheets with a comma in its own square still load
   S.erase(s);
   assert.deepEqual(Object.keys(s.cells), ['5,1']);
 });
+
+// ---- The direction that changes by itself ----
+
+// Plays keys: '>' '<' 'v' '^' arrows, 'N' Enter, '_' line, '|' bar, '~' the direction button.
+function play(sheet, keys) {
+  const arrows = { '>': 'right', '<': 'left', v: 'down', '^': 'up' };
+  for (const key of keys.replaceAll('-', '\u2212').replaceAll('*', '\u00d7')) {
+    if (arrows[key]) S.move(sheet, arrows[key]);
+    else if (key === 'N') S.newLine(sheet);
+    else if (key === '_') S.underline(sheet);
+    else if (key === '|') S.toggleBar(sheet);
+    else if (key === '~') S.toggleDirection(sheet);
+    else assert.ok(S.write(sheet, key), key);
+  }
+  return sheet;
+}
+const where = (s) => [s.x, s.y, s.rtl ? 'left' : 'right'];
+
+test('a line under a column with a sign leads to the answer, written to the left', () => {
+  for (const sign of '+-*') {
+    const s = play(at(3, 1), `345N<${sign}278_`);
+    assert.deepEqual(where(s), [5, 3, 'left'], sign);
+    play(s, '326');
+    assert.equal(row(s, 3, 3, 5), '623');
+  }
+});
+
+test('the sign may stand apart, and the numbers may be of different length', () => {
+  assert.deepEqual(where(play(at(3, 1), '1345Nv^<*>>>6_')), [6, 3, 'left']);
+  assert.deepEqual(where(play(at(3, 1), '12N<+>3_')), [4, 3, 'left']);
+  const s = play(at(3, 1), '12,5N<+>3,25_'); // the last digit, not the last digit before the comma
+  assert.deepEqual(where(s), [6, 3, 'left']);
+  assert.deepEqual(lined(s, 2), [3, 4, 5, 6]);
+});
+
+test('without a sign, without a second number or in one row nothing changes', () => {
+  assert.equal(play(at(3, 1), '345N278_').rtl, false);
+  assert.equal(play(at(3, 1), '+345_').rtl, false);
+  assert.equal(play(at(3, 1), '12+3=15N4+5=9_').rtl, false);
+});
+
+test('partial products: Enter goes one column to the left, the line back to the ones', () => {
+  const s = play(at(5, 1), '247N<*>36_');
+  assert.deepEqual(where(s), [7, 3, 'left']);
+  play(s, '2841N');
+  assert.deepEqual(where(s), [6, 4, 'left']);
+  play(s, '147_');
+  assert.deepEqual(where(s), [7, 5, 'left']);
+  assert.deepEqual(lined(s, 4), [4, 5, 6, 7]);
+  play(s, '2988N');
+  assert.equal(row(s, 5, 4, 7), '8892');
+  assert.equal(s.rtl, false); // the answer is there, a new record begins
+  assert.equal(s.y, 6);
+});
+
+test('three partial products', () => {
+  const s = play(at(8, 1), '123N456_');
+  S.undo(s); // the line: without a sign it is only a line
+  S.select(s, 7, 2);
+  play(s, '*');
+  S.select(s, 11, 2);
+  play(s, '_837N516N294_');
+  assert.deepEqual([row(s, 3, 8, 10), row(s, 4, 7, 9), row(s, 5, 6, 8)], ['738', '615', '492']);
+  assert.deepEqual(where(s), [10, 6, 'left']);
+  assert.deepEqual(lined(s, 5), [6, 7, 8, 9, 10]);
+});
+
+test('division stays left to right', () => {
+  const s = play(at(3, 1), '738|6');
+  S.select(s, 2, 2);
+  play(s, '-6_');
+  assert.equal(s.rtl, false);
+  assert.equal(s.y, 2);
+  S.select(s, 3, 3);
+  play(s, '13N<-12_');
+  assert.equal(s.rtl, false);
+  S.select(s, 6, 1);
+  play(s, '_');
+  assert.equal(s.rtl, false);
+});
+
+test('away from the column writing goes right again, back in it left', () => {
+  const s = play(at(5, 3), '45N<+38_3');
+  S.select(s, 6, 3);
+  assert.equal(s.rtl, true, 'correcting a digit of the column');
+  S.select(s, 6, 5);
+  assert.equal(s.rtl, true);
+  S.select(s, 15, 3);
+  assert.equal(s.rtl, false);
+  S.select(s, 5, 5);
+  assert.equal(s.rtl, true);
+  play(s, 'vv');
+  assert.equal(s.rtl, false);
+});
+
+test('the direction button overrides the automatic direction', () => {
+  const s = play(at(5, 3), '45N<+38_~');
+  assert.equal(s.rtl, false);
+  S.select(s, 5, 5);
+  assert.equal(s.rtl, false);
+  S.toggleDirection(s);
+  S.select(s, 20, 9);
+  assert.equal(s.rtl, true, 'chosen by hand: it stays everywhere');
+});
+
+test('a line under a finished answer does not move the cursor onto it', () => {
+  const s = play(at(5, 3), '45N<+38');
+  S.select(s, 5, 5);
+  play(s, '83');
+  S.select(s, 7, 4);
+  play(s, '_');
+  assert.deepEqual(where(s), [7, 4, 'right']);
+});
+
+test('undo of the line brings back the cursor and the direction', () => {
+  const s = play(at(5, 3), '45N<+38');
+  const before = where(s);
+  play(s, '_');
+  S.undo(s);
+  assert.deepEqual(where(s), before);
+  play(s, '_3');
+  S.clear(s);
+  assert.equal(s.rtl, false);
+  S.undo(s);
+  assert.deepEqual(where(s), [5, 5, 'left']);
+});
+
+test('the automatic direction survives saving; old and damaged pages load', () => {
+  const s = S.parse(S.serialize(play(at(5, 3), '45N<+38_')));
+  assert.deepEqual(where(s), [6, 5, 'left']);
+  S.select(s, 20, 9);
+  assert.equal(s.rtl, false);
+  for (const work of [5, {}, { from: 'a', to: 1, top: 1, bottom: 2 }, null]) {
+    assert.equal(S.parse(JSON.stringify({ cells: {}, x: 1, y: 1, rtl: true, work })).work, null);
+  }
+});
+
+// ---- A sign at the beginning of a line ----
+
+test('a sign after Enter steps left, so the digits stand in columns', () => {
+  for (const sign of '+-*') {
+    const s = play(at(6, 1), `345N${sign}`);
+    assert.deepEqual(where(s), [6, 2, 'right'], sign);
+    play(s, '278_');
+    assert.equal(row(s, 2, 5, 8), `${sign}278`.replace('-', '\u2212').replace('*', '\u00d7'));
+    assert.deepEqual(where(s), [8, 3, 'left']);
+  }
+  const decimal = play(at(6, 1), '12,5N+13,7_');
+  assert.deepEqual([row(decimal, 1, 5, 8), row(decimal, 2, 5, 8)], ['_125', '+137']);
+  assert.equal(decimal.cells['7,2'].comma, true);
+  assert.deepEqual(where(decimal), [8, 3, 'left']);
+});
+
+test('three addends, with a sign at each or only at one', () => {
+  for (const keys of ['123N+456N+789_', '123N+456N789_', '123N456N+789_']) {
+    const s = play(at(6, 1), keys);
+    assert.deepEqual([row(s, 1, 6, 9), row(s, 2, 6, 9), row(s, 3, 6, 9)], ['123_', '456_', '789_'], keys);
+    assert.deepEqual(where(s), [8, 4, 'left'], keys);
+  }
+});
+
+test('a sign stays where the pupil has put it', () => {
+  const byArrow = play(at(6, 1), '345N<+278N+');
+  assert.deepEqual([row(byArrow, 2, 4, 8), row(byArrow, 3, 4, 8)], ['_+278', '_+___']);
+  const byTap = play(at(6, 1), '345');
+  S.select(byTap, 6, 2);
+  play(byTap, '+78');
+  assert.equal(row(byTap, 2, 5, 8), '_+78');
+  const inside = play(at(6, 1), '345N2+3');
+  assert.equal(row(inside, 2, 5, 8), '_2+3');
+});
+
+test('rows with "=" and a minus with nothing above are written as before', () => {
+  assert.equal(row(play(at(6, 1), '2+3=5N-2+5=3'), 2, 5, 11), '_\u22122+5=3');
+  assert.equal(row(play(at(6, 1), '-2+5=3'), 1, 5, 11), '_\u22122+5=3');
+  assert.equal(row(play(at(6, 1), '345NN-2'), 3, 5, 7), '_\u22122');
+});
+
+test('a stepping sign never leaves the page and never overwrites', () => {
+  const edge = play(at(0, 1), '345N+2');
+  assert.equal(row(edge, 2, 0, 2), '+2_');
+  for (const mark of ['7', S.DOT]) {
+    const s = at(5, 2);
+    play(s, mark);
+    S.select(s, 6, 1);
+    play(s, '345N+2');
+    assert.equal(row(s, 2, 5, 7), `${mark}+2`);
+  }
+});
+
+test('backspace and undo after a sign that stepped left', () => {
+  const s = play(at(6, 1), '345N');
+  const before = JSON.stringify([s.cells, where(s)]);
+  play(s, '+');
+  S.undo(s);
+  assert.equal(JSON.stringify([s.cells, where(s)]), before);
+  play(s, '+');
+  assert.equal(row(s, 2, 5, 6), '+_', 'again after undo');
+  S.backspace(s);
+  assert.deepEqual([row(s, 2, 5, 6), s.x], ['__', 5]);
+  play(s, '-278');
+  assert.equal(row(s, 2, 4, 8), '_\u2212278', 'no second step');
+});

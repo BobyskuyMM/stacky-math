@@ -869,3 +869,114 @@ test('an example saved by an earlier version still loads', () => {
   assert.deepEqual([settings.digits, settings.decimals], [3, 0]);
   for (const op of ['*', ':']) assert.ok(old({ op, a: 999999, b: 123456 }).session, 'longer than allowed now');
 });
+
+// ---- The list of steps ----
+
+// States as letters, calculations as text: "d7 + 9 = 16" is a finished stage.
+function stages(session) {
+  const text = { equals: ' = ', written: ' -> ', taken: ' takes ', number: '' };
+  return L.progress(session).stages.map(({ state, calculation: c }) =>
+    state[0] + (c ? c.left + text[c.form] + c.right : ''));
+}
+
+// Writes the expected digits of the first `count` steps; `instead` replaces some of them.
+function write(session, count, instead = {}) {
+  for (const key of session.problem.steps.slice(0, count)) {
+    L.select(session, key);
+    const value = key in instead ? instead[key] : session.problem.cells[key].expected;
+    if (value) L.type(session, value);
+  }
+  return session;
+}
+
+const begin = (...args) => L.createSession(L.createProblem(...args));
+
+test('steps of addition: a place is done when its digit and carry are written', () => {
+  const session = begin('+', '458,7', '264,9');
+  assert.deepEqual(L.progress(session).stages.map((s) => [s.kind, s.place]),
+    [['column', -1], ['column', 0], ['column', 1], ['column', 2], ['check', 0]]);
+  write(session, 1);
+  assert.deepEqual(stages(session), ['n', 'n', 'n', 'n', 'n']);
+  assert.equal(L.progress(session).now, 0); // the carry still belongs to the tenths
+  write(session, 4);
+  assert.deepEqual(stages(session), ['d7 + 9 = 16', 'd8 + 4 + 1 = 13', 'n', 'n', 'n']);
+  write(session, 99);
+  assert.equal(L.progress(session).now, 4);
+  L.check(session);
+  assert.deepEqual(stages(session), ['d7 + 9 = 16', 'd8 + 4 + 1 = 13', 'd5 + 6 + 1 = 12', 'd4 + 2 + 1 = 7', 'd']);
+});
+
+test('steps of the other operations', () => {
+  assert.deepEqual(stages(write(begin('-', 603, 247), 99)), ['d13 − 7 = 6', 'd9 − 4 = 5', 'd5 − 2 = 3', 'n']);
+  assert.deepEqual(stages(write(begin('+', 99, 1), 99)), ['d9 + 1 = 10', 'd9 + 1 = 10', 'n']);
+  assert.deepEqual(stages(write(begin('*', 247, 6), 99)), ['d7 · 6 = 42', 'd4 · 6 + 4 = 28', 'd2 · 6 + 2 = 14', 'n']);
+  assert.deepEqual(stages(write(begin('*', 247, 36), 99)), ['d1482', 'd741', 'd8892', 'n']);
+  assert.deepEqual(stages(write(begin('*', 25, 0), 99)), ['d25 · 0 = 0', 'n']);
+  assert.deepEqual(stages(write(begin(':', 738, 6), 99)),
+    ['d7 : 6 takes 1', 'd13 : 6 takes 2', 'd18 : 6 takes 3', 'n']);
+});
+
+test('the comma is a step of its own, when it is due', () => {
+  const division = begin(':', 3, 4, 3);
+  write(division, 1);
+  L.select(division, 'z2');
+  assert.equal(L.progress(division).stages[L.progress(division).now].kind, 'comma');
+  L.select(division, 'q0');
+  L.type(division, ',');
+  write(division, 99, { z2: '' }); // the zero in "3,0" is optional
+  assert.deepEqual(stages(division), ['d3 : 4 takes 0', 'd', 'd30 : 4 takes 7', 'd20 : 4 takes 5', 'n']);
+
+  const product = write(begin('*', '0,2', '0,3'), 99);
+  assert.deepEqual(L.progress(product).stages.map((s) => s.kind), ['column', 'leading', 'comma', 'check']);
+  assert.equal(L.progress(product).now, 2);
+  L.select(product, 'r1');
+  L.type(product, ',');
+  assert.equal(L.progress(product).now, 3);
+  L.check(product);
+  assert.equal(L.progress(product).now, 2);
+});
+
+test('a done step shows what the pupil wrote, right or wrong, until the check', () => {
+  const session = write(begin('+', 47, 38), 99, { r0: '4', m1: '2' });
+  assert.deepEqual(stages(session), ['d7 + 8 = 24', 'd4 + 3 + 2 = 8', 'n']);
+  L.check(session);
+  assert.deepEqual(stages(session), ['n', 'd4 + 3 + 2 = 8', 'n']);
+  L.select(session, 'r1');
+  assert.equal(stages(session)[0], 'a');
+});
+
+test('a skipped mark is not given away', () => {
+  assert.deepEqual(stages(write(begin('+', 47, 38), 99, { m1: '' })), ['d7 + 8 -> 5', 'd4 + 3 -> 8', 'n']);
+  assert.deepEqual(stages(write(begin('-', 52, 38), 99, { m1: '' })), ['d2 − 8 -> 4', 'd5 − 3 -> 1', 'n']);
+});
+
+test('the list never depends on the right digits', () => {
+  const rng = seeded(5);
+  const digit = () => String(Math.floor(rng() * 10));
+  const numbers = { '+': [4, 3], '-': [4, 3], '*': [4, 2], ':': [5, 2] };
+  for (let i = 0; i < 400; i++) {
+    const op = '+-*:'[i % 4];
+    const [a, b] = numbers[op].map((length) => 1 + Math.floor(rng() * (10 ** length - 1)));
+    const places = i % 8 > 3 ? 2 : 0;
+    const make = () => begin(op, op === '-' ? Math.max(a, b) : a, op === '-' ? Math.min(a, b) : b, places);
+    const session = make();
+    const keys = session.problem.steps.slice(0, Math.floor(rng() * (session.problem.steps.length + 1)));
+    const typed = Object.fromEntries(keys.map((key) => [key, digit()]));
+    write(session, keys.length, typed);
+    const other = make();
+    Object.values(other.problem.cells).forEach((cell) => {
+      if (cell.expected && !cell.optional) cell.expected = digit();
+    });
+    write(other, keys.length, typed);
+    assert.deepEqual(L.progress(session), L.progress(other), `${a} ${op} ${b}`);
+    for (const stage of L.progress(session).stages) {
+      if (stage.state !== 'done') assert.equal(stage.calculation, null);
+    }
+  }
+});
+
+test('the places of a division follow the dividend and the quotient', () => {
+  const { cells } = L.createProblem(':', '73,8', 6);
+  assert.deepEqual(['q0', 'q1', 'q2'].map((key) => cells[key].place), [1, 0, -1]);
+  assert.deepEqual(['d2_1', 'd2_2', 'd4_3'].map((key) => cells[key].place), [1, 0, -1]);
+});

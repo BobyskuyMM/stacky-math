@@ -12,6 +12,8 @@
 //   steps       cell keys in the order a pupil writes them
 //   comma       null, or { after, from } if the pupil places the comma in the answer: the key of the
 //               cell it follows (null = the answer is whole) and the index in steps when it is due
+//   stages      the same work in larger parts, as listed for the pupil: [{ kind, place, keys, ... }],
+//               keys = the steps that belong to it; `calculate` needs the other fields
 // `related` are the squares the pupil looks at while filling the cell. `then` is set on cells
 // that are not needed, and so not in steps: the key where writing continues after them. `skip` is
 // where the down arrow leads from an optional cell. `place` is 0 for ones, -1 for tenths.
@@ -29,6 +31,8 @@ var StackyLogic = (function () {
   var DEFAULT_PLACES = 3;
   var OPS = ['+', '-', '*', ':'];
   var VIEWS = ['paper', 'own', 'table', 'sheet'];
+
+  var SIGNS = { '+': ' + ', '-': ' \u2212 ', '*': ' \u00b7 ', ':': ' : ' }; // as in a line of text
 
   function digitsOf(n) {
     return String(n).split('').reverse().map(Number);
@@ -92,7 +96,8 @@ var StackyLogic = (function () {
       answer: '', remainder: 0,
       endless: false, // division stopped before it came to an end
       moved: null,    // { a, b }: the same division after both commas were moved
-      rows: 0, cols: 0, givens: [], commas: [], lines: [], bar: null, cells: {}, steps: [], comma: null
+      rows: 0, cols: 0, givens: [], commas: [], lines: [], bar: null, cells: {}, steps: [], comma: null,
+      stages: []
     };
     if (op === '*') layOutMultiplication(problem, first, second);
     else if (op === ':') layOutDivision(problem, first, second);
@@ -102,10 +107,17 @@ var StackyLogic = (function () {
 
   function isDecimal(problem) { return (problem.a + problem.b).includes(','); }
 
+  // The cells added from now on belong to this stage.
+  function startStage(problem, kind, place, more) {
+    problem.stages.push(Object.assign({ kind: kind, place: place, keys: [] }, more));
+  }
+
   // Adds an editable cell; it becomes the next step unless it is a mark that is not needed.
   function addCell(problem, key, cell) {
     problem.cells[key] = cell;
-    if (!cell.then) problem.steps.push(key);
+    if (cell.then) return;
+    problem.steps.push(key);
+    problem.stages[problem.stages.length - 1].keys.push(key);
   }
 
   function addGiven(problem, x, y, text) {
@@ -176,6 +188,11 @@ var StackyLogic = (function () {
       if (col > 0 && col < operandWidth) {
         addMark(problem, plus ? 'carry' : 'borrow', col, col - frac, x, carries[col], column);
       }
+      if (col < operandWidth) {
+        startStage(problem, 'column', col - frac, {
+          col: col, terms: [aDigits[col], bDigits[col]].filter(function (digit) { return digit !== undefined; })
+        });
+      }
       addCell(problem, 'r' + col, {
         x: x, y: 3, kind: 'result', place: col - frac, expected: String(answer[col]),
         optional: col >= number.digits.length || col < extraZeros, // zeros that may be left out
@@ -240,6 +257,10 @@ var StackyLogic = (function () {
       for (var i = 0; zeros + i < productLength; i++) {
         col = zeros + i;
         if (i > 0 && i < aDigits.length) addMark(problem, 'carry', col, col - frac, xOf(col), carry, factors(i - 1, 0));
+        if (!product) startStage(problem, 'zero', 0);
+        else if (i < aDigits.length) {
+          startStage(problem, 'column', col - frac, { col: col, terms: [aDigits[i], bDigits[0]] });
+        }
         addResult(col, 'result', factors(i, 0));
         carry = Math.floor(((aDigits[i] || 0) * bDigits[0] + carry) / 10);
       }
@@ -249,6 +270,7 @@ var StackyLogic = (function () {
       bDigits.forEach(function (digit, j) {
         if (digit === 0) return; // a zero row is not written; the next one shifts further left
         partialRows.push(resultRow);
+        startStage(problem, 'partial', 0, { digit: digit });
         digitsOf(aCore * digit).forEach(function (value, i) {
           var col = zeros + j + i;
           widest = Math.max(widest, col + 1);
@@ -261,13 +283,19 @@ var StackyLogic = (function () {
       });
       addGiven(problem, xOf(widest), resultRow - 1, '+');
       problem.lines.push({ y: resultRow - 1, from: 0, to: width });
+      startStage(problem, 'sum', 0);
       for (col = zeros; col < productLength; col++) {
         addResult(col, 'sum', partialRows.map(function (y) { return [xOf(col), y]; }));
       }
     }
+    if (zeros) startStage(problem, 'zeros', 0);
     for (col = zeros - 1; col >= 0; col--) addResult(col, 'zeros', [[xOf(col), aRow], [xOf(col), bRow]]);
+    if (productLength < answerDigits.length) startStage(problem, 'leading', 0);
     for (col = productLength; col < answerDigits.length; col++) addResult(col, 'leading', []);
-    if (frac) problem.comma = { after: 'r' + frac, from: problem.steps.length };
+    if (frac) {
+      problem.comma = { after: 'r' + frac, from: problem.steps.length };
+      startStage(problem, 'comma', 0);
+    }
     problem.rows = resultRow + 1;
   }
 
@@ -333,7 +361,7 @@ var StackyLogic = (function () {
       order.forEach(function (k) {
         var x = squares[k][0];
         addCell(problem, prefix + row + '_' + x, {
-          x: x, y: row, kind: kind, place: 0, expected: digits[k],
+          x: x, y: row, kind: kind, place: whole - x, expected: digits[k],
           optional: kind === 'difference' && value === 0, // "0" before a brought-down digit
           related: related || [[x, row - 2], [x, row - 1]]
         });
@@ -341,12 +369,16 @@ var StackyLogic = (function () {
       return squares;
     }
 
+    // One stage for each digit of the quotient. From the second on it starts with the digit that is
+    // brought down, and the comma is due just before that.
+    startStage(problem, 'divide', wholeLength - 1);
     for (var i = 0; ; i++) {
       var digit = Math.floor(current / divideBy);
       var more = goesOn(end, current - digit * divideBy);
       quotient += digit;
+      Object.assign(problem.stages[problem.stages.length - 1], { from: currentSquares, divisor: divisor });
       addCell(problem, 'q' + i, {
-        x: n + 1 + i, y: top + 1, kind: 'quotient', place: 0, expected: String(digit), optional: false,
+        x: n + 1 + i, y: top + 1, kind: 'quotient', place: wholeLength - 1 - i, expected: String(digit), optional: false,
         related: currentSquares.concat(divisorSquares)
       });
       // For a zero in the quotient nothing is subtracted, the next digit is just taken.
@@ -364,19 +396,23 @@ var StackyLogic = (function () {
         currentSquares = addNumber('d', current, more ? 'difference' : 'remainder', false);
       }
       if (!more) break;
-      if (end === whole) commaFrom = problem.steps.length;
+      if (end === whole) {
+        commaFrom = problem.steps.length;
+        startStage(problem, 'comma', 0);
+      }
+      startStage(problem, 'divide', wholeLength - 2 - i);
       var added = end >= length; // a zero that the dividend does not have
       var next = added ? 0 : Number(dividend[end]);
       end++;
       if (row > top) {
         addCell(problem, 'd' + row + '_' + end, {
-          x: end, y: row, kind: added ? 'bringZero' : 'bring', place: 0, expected: String(next),
+          x: end, y: row, kind: added ? 'bringZero' : 'bring', place: whole - end, expected: String(next),
           optional: current === 0 && next === 0 && end < length,
           related: added ? [] : [[end, top]]
         });
       } else if (added) {
         addCell(problem, 'z' + end, {
-          x: end, y: top, kind: 'appended', place: 0, expected: '0', optional: true,
+          x: end, y: top, kind: 'appended', place: whole - end, expected: '0', optional: true,
           related: [], skip: 'q' + (i + 1)
         });
       }
@@ -721,6 +757,111 @@ var StackyLogic = (function () {
     return { solved: session.solved, wrong: wrong, missing: missing, comma: comma };
   }
 
+  // ---- The list of stages ----
+
+  // What the pupil has worked out in a stage, or null if it is not written. Made only of printed
+  // digits and of what the pupil wrote, never of expected digits: a right calculation next to a wrong
+  // digit would give the mistake away before the check. Returns { form, left, right }; form is
+  //   'equals'  7 + 6 = 13, with the carry marks
+  //   'written' a mark was skipped, so an equation would look wrong: only what was written below
+  //   'taken'   a digit of the quotient
+  //   'number'  a partial product or a sum
+  function calculate(session, stage) {
+    var problem = session.problem;
+    var values = session.values;
+    var digits = stage.keys.map(function (key) { return values[key] || ''; }).reverse().join('');
+    if (stage.kind === 'column') return calculateColumn(session, stage);
+    if (stage.kind === 'partial' || stage.kind === 'sum') return digits ? { form: 'number', left: '', right: digits } : null;
+    if (stage.kind === 'zero') {
+      return digits ? { form: 'equals', left: problem.a + SIGNS['*'] + problem.b, right: digits } : null;
+    }
+    if (stage.kind !== 'divide') return null;
+    var taken = values[stage.keys.find(function (key) { return key[0] === 'q'; })];
+    if (!taken) return null;
+    var current = stage.from.map(function (xy) { return textAt(session, xy[0], xy[1]); }).join('');
+    return { form: 'taken', left: (current.replace(/^0+(?=\d)/, '') || '0') + SIGNS[':'] + stage.divisor, right: taken };
+  }
+
+  function calculateColumn(session, stage) {
+    var op = session.problem.op;
+    var cells = session.problem.cells;
+    var values = session.values;
+    var inKey = 'm' + stage.col;        // carried into this column or borrowed from it
+    var outKey = 'm' + (stage.col + 1); // what this column gave to the next one
+    var extraKey = 'r' + (stage.col + 1); // the first digit of the answer, which has no mark
+    var digit = values['r' + stage.col];
+    if (!digit) return null;
+    var terms = stage.terms.slice();
+    var markIn = Number(values[inKey] || 0);
+    var markOut = Number(values[outKey] || 0);
+    var skipped = [inKey, outKey].some(function (key) { return cells[key] && cells[key].expected && !values[key]; });
+    if (op === '-') {
+      var top = terms[0] + 10 * markOut - markIn;
+      terms[1] = terms[1] || 0;
+      if (top < terms[1]) skipped = true;
+      if (!skipped) terms[0] = top;
+      return { form: skipped ? 'written' : 'equals', left: terms.join(SIGNS[op]), right: digit };
+    }
+    if (op === '+' && terms.length < 2 && !markIn) terms.push(0);
+    if (stage.keys.includes(extraKey)) markOut = Number(values[extraKey] || 0);
+    return {
+      form: skipped ? 'written' : 'equals',
+      left: terms.join(SIGNS[op]) + (markIn ? SIGNS['+'] + markIn : ''),
+      right: (markOut && !skipped ? markOut : '') + digit
+    };
+  }
+
+  // The digit in a square, printed or written by the pupil. A zero that need not be added counts.
+  function textAt(session, x, y) {
+    var cells = session.problem.cells;
+    function isHere(item) { return item.x === x && item.y === y; }
+    var given = session.problem.givens.find(isHere);
+    var key = Object.keys(cells).find(function (name) { return isHere(cells[name]); });
+    if (given) return given.text;
+    return session.values[key] || (cells[key].kind === 'appended' ? '0' : '');
+  }
+
+  // Index of the stage the pupil is at; stages.length stands for the check.
+  function currentStage(session) {
+    var stages = session.problem.stages;
+    var comma = stages.findIndex(function (stage) { return stage.kind === 'comma'; });
+    var anyWrong = Object.keys(session.wrong).length > 0;
+    if (session.solved) return stages.length;
+    if (!anyWrong && comma >= 0 && (session.commaWrong || needsComma(session))) return comma;
+    if (!anyWrong && session.values[session.active] && isWritten(session)) return stages.length;
+    var key = session.active;
+    while (session.problem.cells[key].then) key = session.problem.cells[key].then;
+    return stages.findIndex(function (stage) { return stage.keys.includes(key); });
+  }
+
+  // The list for the pupil: { now, stages: [{ kind, place, digit, state, calculation }] } with the
+  // check as the last one. state: 'done', 'now', 'next' or 'again' (the last check found a mistake).
+  // `calculation` is set only for 'done'.
+  function progress(session) {
+    var now = currentStage(session);
+    function stateOf(stage, i) {
+      if (session.solved) return 'done';
+      if (i === now) return 'now';
+      if (stage.kind === 'comma') return session.commaWrong ? 'again' : session.comma ? 'done' : 'next';
+      if (stage.keys.some(function (key) { return session.wrong[key]; })) return 'again';
+      var needed = stage.keys.filter(function (key) { return !session.problem.cells[key].optional; });
+      var written = (needed.length ? needed : stage.keys).every(function (key) { return session.values[key]; });
+      return written || (!needed.length && i < now) ? 'done' : 'next';
+    }
+    var stages = session.problem.stages.map(function (stage, i) {
+      var state = stateOf(stage, i);
+      return {
+        kind: stage.kind, place: stage.place, digit: stage.digit, state: state,
+        calculation: state === 'done' ? calculate(session, stage) : null
+      };
+    });
+    stages.push({
+      kind: 'check', place: 0, digit: undefined,
+      state: session.solved ? 'done' : now === stages.length ? 'now' : 'next', calculation: null
+    });
+    return { now: now, stages: stages };
+  }
+
   // ---- Saving: the example with everything entered in it, and the level settings ----
 
   // The same state always gives the same text, so texts can be compared to find changes.
@@ -855,6 +996,7 @@ var StackyLogic = (function () {
     select: select,
     move: move,
     check: check,
+    progress: progress,
     serialize: serialize,
     parse: parse,
     parseScreen: parseScreen

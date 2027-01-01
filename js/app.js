@@ -1,5 +1,5 @@
-// DOM layer: four views in the work area (the example, the own-example form, the multiplication
-// table, the blank sheets), the settings and the pads. Maps keys and taps to StackyLogic and
+// DOM layer: three views on the page (the example, the own-example form, the blank sheets), the
+// multiplication table over them, the list of steps, the small windows and the pads. Maps keys and taps to StackyLogic and
 // StackySheet calls. Also saves and restores both, and fills the printed page.
 (function () {
   'use strict';
@@ -14,20 +14,30 @@
   var SCALES = [0.5, 0.6, 0.7, 0.85, 1, 1.2, 1.4, 1.7, 2];
   var SCALE_KEY = 'stacky-math.scale';
   var VIEW_KEY = 'stacky-math.view';
+  var STEPS_KEY = 'stacky-math.steps'; // '1' or '0' once the pupil has opened or closed the list
   var EXAMPLE_KEY = 'stacky-math.example'; // the example with the entered digits, level settings
   var BOOK_KEY = 'stacky-math.book';
   var PAGE_KEY = 'stacky-math.page.'; // + page number
   var COLUMN_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00d7', ':': ':' };
   var LINE_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00b7', ':': ':' };
 
+  // Widths in the page; the same numbers are in style.css.
+  var MARGIN = 168;     // the margin with the hint
+  var STEPS_WIDTH = 236; // the list of steps beside the example
+
   var scale = loadScale();
   var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
-  var backTo = 'paper'; // view to return to from the table
+  var backTo = 'paper'; // view under the table
+  var stepsChoice = ''; // the same as in STEPS_KEY, if the storage is switched off
+  var panel = '';       // open small window: 'menu', 'level', 'keys' or ''
+  var stepsPlace = 'side'; // where the list of steps opens: 'side', 'below' or 'cover' the paper
+  var stepsCover = false;  // is it open in place 'cover'? There it is closed by the next key
   var knownExample = load(EXAMPLE_KEY); // what the storage is known to hold
   var restored = L.parse(knownExample);
   var settings = restored.settings;
   var session = restored.session || L.createSession(L.generateProblem(settings));
   var status = '';
+  var statusTitle = '';
   var squares = {};     // "x,y" -> element of the example
   var screen = L.parseScreen(load(VIEW_KEY)); // what was open before the reload
   var own = screen.own;
@@ -36,6 +46,9 @@
   var book = S.parseBook(load(BOOK_KEY), loadPage, storedPages());
   var sheetSquares = {}; // "x,y" -> element of the blank sheet
   var sheetDrawn = {};   // "x,y" -> cell as it is on the screen
+  var sheetCheck = null; // { cells, marks: { "x,y": classes }, text }: shown until the cells change
+  var sheetMarks = {};   // marks as they are on the screen
+  var drawnSize = '';    // of the work area
   var onConfirm = null;  // what to do after "yes"
   var askedAt = 0;
 
@@ -71,8 +84,26 @@
     }
   }
 
+  // {name} is replaced by the value, {name:one|few|many} by the form of a word for that number.
   function fill(text, values) {
-    return text.replace(/\{(\w+)\}/g, function (_, name) { return values[name]; });
+    return text.replace(/\{(\w+)(?::([^}]*))?\}/g, function (_, name, forms) {
+      var value = values[name];
+      return forms ? forms.split('|')[value === 1 ? 0 : value > 1 && value < 5 ? 1 : 2] : value;
+    });
+  }
+
+  function icon(name) {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'use')).setAttribute('href', '#i-' + name);
+    return svg;
+  }
+
+  function addElement(parent, tag, className, text) {
+    var element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    parent.appendChild(element);
+    return element;
   }
 
   function equation(problem, solved) {
@@ -86,22 +117,38 @@
 
   // ---- Views ----
 
+  // The view on the page; the table is over it.
+  function pageView() { return view === 'table' ? backTo : view; }
+
   function show(name) {
     if (name === 'table' && view !== 'table') backTo = view;
     view = name;
-    ['paper', 'own', 'table', 'sheet'].forEach(function (id) { $(id).hidden = id !== name; });
-    $('pad').hidden = name === 'sheet';
-    $('sheet-pad').hidden = name !== 'sheet';
-    document.body.classList.toggle('on-sheet', name === 'sheet');
+    var page = pageView();
+    ['paper', 'own', 'sheet'].forEach(function (id) {
+      $(id).hidden = id !== page;
+      $(id + '-head').hidden = id !== page;
+    });
+    $('table').hidden = name !== 'table';
+    $('pad').hidden = page === 'sheet';
+    $('sheet-pad').hidden = page !== 'sheet';
+    $('choice-op').hidden = page === 'sheet';
+    $('tabs').hidden = page !== 'sheet';
+    $('foot').hidden = page !== 'paper';
+    $('label').hidden = page === 'sheet';
+    $('menu-steps').hidden = page !== 'paper';
+    $('open-paper').setAttribute('aria-pressed', String(name === 'paper' || name === 'own'));
     $('open-sheet').setAttribute('aria-pressed', String(name === 'sheet'));
-    $('open-own').setAttribute('aria-pressed', String(name === 'own'));
     $('open-table').setAttribute('aria-pressed', String(name === 'table'));
     saveScreen();
-    closeLevel();
+    stepsCover = false;
+    closePanel();
+    updateScrim();
     closeConfirm();
     drawView();
     focusView();
   }
+
+  function workSize() { return $('work').offsetWidth + 'x' + $('work').offsetHeight; }
 
   function saveScreen() { save(VIEW_KEY, JSON.stringify({ view: view, backTo: backTo, own: own })); }
 
@@ -114,42 +161,127 @@
 
   // Draws the current view for the current size of the work area. Entered digits are not touched.
   function drawView() {
-    if (view === 'paper') {
+    var page = pageView();
+    if (page === 'paper') {
       drawPaper();
-      render(status);
-    } else if (view === 'table') {
+      render(status, statusTitle);
+    } else {
+      $('steps').hidden = true;
+      $('page').className = '';
+      if (page === 'sheet') {
+        drawSheet();
+        renderTabs();
+        renderSheet();
+      } else {
+        renderOwn('');
+      }
+    }
+    if (view === 'table') {
       drawTable();
       renderTable();
-    } else if (view === 'sheet') {
-      drawSheet();
-      renderTabs();
-      renderSheet();
-    } else {
-      renderOwn('');
     }
+    drawnSize = workSize();
   }
 
-  function setMessage(hint, newStatus) {
-    $('hint').textContent = newStatus ? '' : hint;
-    $('status').textContent = newStatus || '';
-    $('status').classList.toggle('good', view === 'paper' && session.solved);
+  // container: the element with the .hint and .status of a view. The title is shown beside them, so
+  // a screen reader gets it together with the status.
+  function setMessage(container, hint, newStatus, title) {
+    var line = $(container).querySelector('.status');
+    $(container).querySelector('.hint').textContent = newStatus ? '' : hint;
+    line.textContent = '';
+    if (newStatus && title) addElement(line, 'span', 'unseen', title + ' ');
+    line.append(newStatus || '');
   }
 
-  // extra: 'dot', 'comma' or '' - the button next to the digits.
-  function setPad(mainLabel, digitsOn, extra) {
-    $('check').textContent = mainLabel;
-    $('dot').hidden = extra !== 'dot';
-    $('comma').hidden = extra !== 'comma';
-    $('pad').querySelectorAll('.digit, #erase').forEach(function (button) { button.disabled = !digitsOn; });
+  // extras: which of the keys "," and the borrow dot can be used now.
+  function setPad(mainLabel, mainIcon, extras) {
+    $('check').querySelector('span').textContent = mainLabel;
+    $('check').querySelector('use').setAttribute('href', '#i-' + mainIcon);
+    $('dot').disabled = !extras.includes('dot');
+    $('comma').disabled = !extras.includes('comma');
+  }
+
+  // ---- Small windows: the menu, the level, the list of keys ----
+
+  function openPanel(name) {
+    closeConfirm();
+    closePanel();
+    panel = name;
+    $(name).hidden = false;
+    $('open-menu').setAttribute('aria-expanded', String(name === 'menu'));
+    updateScrim();
+    $(name).querySelector('button:not([hidden])').focus();
+  }
+
+  function closePanel() {
+    if (!panel) return;
+    $(panel).hidden = true;
+    panel = '';
+    $('open-menu').setAttribute('aria-expanded', 'false');
+    updateScrim();
+    focusView(); // or Enter would press the button again instead of checking the answer
+  }
+
+  function updateScrim() {
+    var covered = Boolean(panel) || view === 'table';
+    $('scrim').hidden = !covered;
+    $('scrim').classList.toggle('clear', panel === 'menu');
+    document.querySelector('header').inert = covered;
+    document.querySelector('main').inert = covered;
+  }
+
+  function buildPanels() {
+    function addKeys(id, rows) {
+      rows.forEach(function (row) {
+        addElement(addElement($(id), 'dt', ''), 'kbd', '', row[0]);
+        addElement($(id), 'dd', '', row[1]);
+      });
+    }
+    addKeys('keys-example', T.keysExample);
+    addKeys('keys-sheet', T.keysSheet);
+    onTap('open-menu', function () { openPanel('menu'); });
+    onTap('open-level', function () { openPanel('level'); });
+    onTap('menu-level', function () { openPanel('level'); });
+    onTap('menu-keys', function () { openPanel('keys'); });
+    onTap('menu-steps', function () { closePanel(); toggleSteps(); });
+    onTap('menu-print', printWork);
+    onTap('scrim', function () { if (panel) closePanel(); else toggleTable(); });
+    onTap('close-table', toggleTable);
+    document.querySelectorAll('.pop .close').forEach(function (button) {
+      button.addEventListener('click', closePanel);
+    });
   }
 
   // ---- The example ----
 
+  // Decides where the hint and the list of steps go and how wide the place for the example is. An
+  // example that fits beside the list stands there from the start, so opening the list moves nothing.
+  function layOutPage(minSquare) {
+    var pageWidth = $('page').offsetWidth;
+    var width = session.problem.cols * minSquare * scale;
+    var landscape = window.matchMedia('(min-width: 640px) and (orientation: landscape)').matches;
+    stepsPlace = pageWidth < 560 ? 'cover' : landscape ? 'side' : window.innerHeight < 860 ? 'cover' : 'below';
+    var side = stepsPlace === 'side';
+    var squeezed = side && width > pageWidth - STEPS_WIDTH && isStepsOpen();
+    var margin = pageWidth >= 560 && width <= pageWidth - MARGIN && !squeezed;
+    $('page').className = 'steps-' + stepsPlace + (margin ? ' margin' : ' strip') +
+      (isStepsOpen() ? ' steps-open' : '') + (squeezed ? ' squeezed' : '');
+    $('steps').hidden = !isStepsOpen();
+    if (squeezed || (side && width <= pageWidth - STEPS_WIDTH)) return pageWidth - STEPS_WIDTH;
+    return margin ? pageWidth - MARGIN : pageWidth;
+  }
+
   function drawPaper() {
     var problem = session.problem;
+    var minSquare = $('page').offsetWidth < 500 ? 40 : 56; // comfortable for a finger on a tablet
+    $('paper-title').textContent = T.operations[problem.op];
+    $('paper-equation').textContent = equation(problem);
+    $('page').style.setProperty('--head', $('paper-head').offsetHeight + 'px');
+    var width = layOutPage(minSquare);
     squares = P.draw($('paper'), {
-      rows: problem.rows, cols: problem.cols, scale: scale,
-      minAuto: $('paper').offsetWidth < 500 ? 40 : 56 // comfortable for a finger on a tablet
+      rows: problem.rows, cols: problem.cols, scale: scale, minAuto: minSquare, maxAuto: 96,
+      width: width, spareCols: stepsPlace === 'side' ? 3 : 1, middle: stepsPlace !== 'side',
+      above: problem.moved ? 0 : 1, below: problem.moved ? 1 : 0 // for the name of the place
     });
     $('grid').setAttribute('aria-label', fill(T.gridLabel, { equation: equation(problem) }));
     problem.givens.forEach(function (given) {
@@ -203,9 +335,10 @@
     session = saved.session;
     settings = saved.settings;
     status = checkStatus();
+    statusTitle = checkTitle();
     closeConfirm(); // the question may be about the example that was here
     updateSettings();
-    if (view === 'paper') drawView();
+    if (pageView() === 'paper') drawView();
   }
 
   // For the start of every action on the example. True: there was newer work, look at it first;
@@ -230,20 +363,20 @@
     if (problem.moved && session.active === problem.steps[0]) {
       return fill(T.hintMoved, { before: equation(problem), after: equation(Object.assign({}, problem, problem.moved)) });
     }
-    return fill(T.hints[cell.kind], { place: placeName(cell.place) });
+    return T.hints[cell.kind];
   }
 
   function placeName(place) { return place < 0 ? T.decimalPlaces[-place - 1] : T.places[place]; }
 
   function cellLabel(cell, shown, comma, wrong) {
-    var inColumns = session.problem.op !== ':';
-    return (inColumns ? [placeName(cell.place)] : [])
-      .concat(T.cellKinds[cell.kind], shown || T.cellEmpty, comma ? T.cellComma : [], wrong ? T.cellWrong : [])
-      .join(', ');
+    return [placeName(cell.place)].concat(T.cellKinds[cell.kind], shown || T.cellEmpty, comma ? T.cellComma : [],
+      wrong ? T.cellWrong : []).join(', ');
   }
 
-  function render(newStatus) {
+  // title: a word or two above the status; without it the number of the step stands there.
+  function render(newStatus, title) {
     status = newStatus || '';
+    statusTitle = (status && title) || '';
     var problem = session.problem;
     var active = problem.cells[session.active];
 
@@ -272,21 +405,142 @@
     $('grid').classList.toggle('solved', session.solved);
     $('grid').setAttribute('aria-activedescendant', 'cell-' + session.active);
     var lost = !saveExample() && L.hasWork(session);
-    setMessage(hint(), status || (lost ? T.notSaved : ''));
-    setPad(session.solved ? T.next : T.check, true, problem.op === '-' ? 'dot' : problem.comma ? 'comma' : '');
+    var progress = L.progress(session);
+    var shownStatus = status || (lost ? T.notSaved : '');
+    setMessage('message', hint(), shownStatus, statusTitle);
+    $('step-number').textContent = statusTitle ||
+      fill(T.step, { number: Math.min(progress.now + 1, progress.stages.length), count: progress.stages.length });
+    $('message').classList.toggle('good', session.solved);
+    renderSteps(progress, statusTitle, shownStatus || hint());
+    setPad(session.solved ? T.next : T.check, session.solved ? 'right' : 'check',
+      [problem.op === '-' ? 'dot' : problem.comma ? 'comma' : '']);
     P.reveal($('paper'), squares[active.x + ',' + active.y]);
+    placeNotes();
+  }
+
+  // ---- The name of the place, the hint in the margin, the list of steps ----
+
+  // Puts the name of the place at the active column and the hint beside the active row. They stand
+  // over the paper, so this is repeated when the paper scrolls.
+  function placeNotes() {
+    var problem = session.problem;
+    var active = problem.cells[session.active];
+    var work = $('work').getBoundingClientRect();
+    var box = squares[active.x + ',' + active.y].getBoundingClientRect();
+    var tag = $('place');
+    tag.hidden = session.solved;
+    tag.textContent = placeName(active.place);
+    // With moved commas the row on top is another example, so the name stands under the column.
+    var flipped = Boolean(problem.moved);
+    var inQuotient = active.kind === 'quotient';
+    var edgeRow = flipped ? (inQuotient ? active.y : problem.rows - 1) : 0;
+    var edge = squares[active.x + ',' + edgeRow].getBoundingClientRect();
+    var center = box.left + box.width / 2 - work.left;
+    var least = flipped && inQuotient ? squares[problem.bar.x + 1 + ',' + edgeRow].getBoundingClientRect().left - work.left + 3 : 4;
+    var left = Math.max(least, Math.min(center - tag.offsetWidth / 2, $('paper').offsetWidth - tag.offsetWidth - 4));
+    var top = flipped ? Math.min(edge.bottom - work.top + 9, work.height - tag.offsetHeight - 4)
+      : Math.max(edge.top - work.top - tag.offsetHeight - 9, 4);
+    // On a phone it would cover most of a row when the row it belongs to has scrolled away.
+    if (!flipped && box.height < 56 && edge.bottom < work.top + tag.offsetHeight) tag.hidden = true;
+    tag.classList.toggle('flipped', flipped);
+    tag.style.left = left + 'px';
+    tag.style.top = top + 'px';
+    tag.style.setProperty('--arrow', center - left + 'px');
+
+    var margin = $('page').classList.contains('margin');
+    $('margin-line').style.top = $('work').offsetTop + 'px';
+    $('margin-line').style.height = work.height + 'px';
+    var note = $('message');
+    var lead = $('lead');
+    note.style.top = '';
+    lead.hidden = !margin || session.solved || !$('steps').hidden && stepsPlace === 'side';
+    if (!margin) return;
+    var page = $('page').getBoundingClientRect();
+    var middle = Math.max(work.top + 70, Math.min(box.top + box.height / 2, work.bottom - 20));
+    note.style.top = Math.max(work.top + 60, Math.min(middle - 18, work.bottom - note.offsetHeight - 8)) - page.top + 'px';
+    var end = active.x; // the last square in this row that is not empty
+    problem.givens.concat(Object.values(problem.cells)).forEach(function (item) {
+      if (item.y === active.y) end = Math.max(end, item.x);
+    });
+    var from = squares[end + ',' + active.y].getBoundingClientRect().right + 8;
+    var to = page.right - MARGIN;
+    lead.hidden = lead.hidden || to - from < 12;
+    lead.style.left = from - page.left + 'px';
+    lead.style.width = to - from + 'px';
+    lead.style.top = middle - page.top + 'px';
+  }
+
+  function stageName(stage) {
+    return stage.kind === 'column' || stage.kind === 'divide' ? placeName(stage.place)
+      : fill(T.stages[stage.kind], { digit: stage.digit });
+  }
+
+  function renderSteps(progress, title, text) {
+    var list = $('step-list');
+    var open = isStepsOpen();
+    var current = Math.min(progress.now, progress.stages.length - 1);
+    $('open-steps').setAttribute('aria-expanded', String(open));
+    $('open-steps').setAttribute('aria-label', open ? T.stepsClose : T.stepsOpen);
+    $('menu-steps').querySelector('span').textContent = open ? T.stepsClose : T.stepsOpen;
+    list.textContent = '';
+    progress.stages.forEach(function (stage, i) {
+      var item = addElement(list, 'li', stage.state + (i === current ? ' current' : ''));
+      var mark = addElement(item, 'em', '', stage.state === 'again' ? '?' : stage.state === 'done' ? '' : String(i + 1));
+      if (stage.state === 'done') mark.appendChild(icon('check'));
+      var body = addElement(item, 'div', '');
+      addElement(body, 'b', '', (i === current && stepsPlace !== 'below' && title) || stageName(stage));
+      addElement(body, 'span', 'unseen', ', ' + T.stepStates[stage.state] + '. ');
+      if (i === current) {
+        item.setAttribute('aria-current', 'step');
+        addElement(body, 'p', '', text);
+      } else if (stage.calculation) {
+        addElement(body, 'small', '', fill(T.calculations[stage.calculation.form], stage.calculation));
+      }
+    });
+    if (!open) return;
+    var item = list.children[current];
+    var itemTop = item.offsetTop - list.offsetTop;
+    if (itemTop < list.scrollTop + 54) list.scrollTop = itemTop - 54;
+    list.scrollTop = Math.max(list.scrollTop, itemTop + item.offsetHeight - list.clientHeight + 8);
+  }
+
+  function isStepsOpen() {
+    if (stepsPlace === 'cover') return stepsCover;
+    var saved = load(STEPS_KEY) || stepsChoice;
+    return saved ? saved === '1' : stepsPlace === 'below'; // upright there is free room for it
+  }
+
+  function toggleSteps() {
+    if (pageView() !== 'paper') return;
+    closeConfirm();
+    if (stepsPlace === 'cover') {
+      stepsCover = !stepsCover;
+    } else {
+      stepsChoice = isStepsOpen() ? '0' : '1';
+      save(STEPS_KEY, stepsChoice);
+    }
+    drawView();
+    focusView();
+  }
+
+  // On a small screen the list covers the paper: the next key goes back to writing.
+  function uncoverPaper() {
+    if (!stepsCover) return;
+    stepsCover = false;
+    $('steps').hidden = true;
+    $('page').classList.remove('steps-open');
   }
 
   // Some commas belong to a zero that the pupil may add.
   function isPrinted(comma) { return !comma.with || Boolean(session.values[comma.with]); }
 
   // Runs the action that puts another example in place of this one. Asks first if something has
-  // been written and not solved yet. fromPanel: the level panel was under the finger.
+  // been written and not solved yet. fromPanel: the level window was under the finger.
   function replaceExample(action, fromPanel) {
     closeConfirm();
     if (tookOver()) return;
     if (!L.hasWork(session)) return action();
-    closeLevel();
+    closePanel();
     ask(fill(T.confirmReplace, { equation: equation(session.problem) }), action, fromPanel);
   }
 
@@ -329,8 +583,11 @@
     if (session.solved) return startGenerated();
     if (tookOver()) return;
     var result = L.check(session);
-    render(checkStatus() || (result.comma === 'missing' ? T.missingComma : T.missing));
+    if (checkStatus()) render(checkStatus(), checkTitle());
+    else render(result.comma === 'missing' ? T.missingComma : T.missing, T.titleMissing);
   }
+
+  function checkTitle() { return session.solved ? T.titleSolved : checkStatus() ? T.titleWrong : ''; }
 
   // What the last check has found, also after a reload.
   function checkStatus() {
@@ -372,8 +629,8 @@
       button.disabled = decimal && button.dataset.places === '0';
     });
     saveScreen();
-    setMessage(T.ownHint, error);
-    setPad(T.show, true, 'comma');
+    setMessage('own', T.ownHint, error);
+    setPad(T.show, 'check', ['comma']);
   }
 
   // Numbers with a comma are never divided with a remainder, even "7,0" that reads as 7.
@@ -429,7 +686,7 @@
   // ---- Multiplication table ----
 
   function drawTable() {
-    table.squares = P.draw($('table'), { rows: 11, cols: 11, scale: scale, minAuto: 28 });
+    table.squares = P.draw($('table-paper'), { rows: 11, cols: 11, scale: scale, minAuto: 28, maxAuto: 58, exact: true });
     Object.keys(table.squares).forEach(function (position) {
       var square = table.squares[position];
       var col = Number(position.split(',')[0]);
@@ -472,24 +729,24 @@
     var text = T.tableHint;
     if (row && col) text = row + ' \u00d7 ' + col + ' = ' + row * col;
     else if (row || col) text = fill(T.tableLine, { number: row || col });
-    setMessage(text, '');
-    setPad(T.close, false, '');
+    setMessage('table', text, '');
     if (row || col) {
       $('table-grid').setAttribute('aria-activedescendant', 'table-' + row + '-' + col);
-      P.reveal($('table'), table.squares[col + ',' + row]);
+      P.reveal($('table-paper'), table.squares[col + ',' + row]);
     }
   }
 
   // ---- Blank sheets ----
 
   function drawSheet() {
-    var scroller = $('sheet-paper');
+    var scroller = $('sheet');
     sheetSquares = P.draw(scroller, {
       rows: S.ROWS, cols: S.COLS, scale: scale, fill: true,
-      minAuto: scroller.offsetWidth < 450 ? 44 : 64
+      minAuto: scroller.offsetWidth < 500 ? 44 : 56, maxAuto: 56
     });
     Object.keys(sheetSquares).forEach(function (at) { sheetSquares[at].dataset.at = at; });
     sheetDrawn = {};
+    sheetMarks = {};
   }
 
   function drawSheetCell(at, cell) {
@@ -502,6 +759,44 @@
     square.classList.toggle('small', Boolean(cell && cell.small));
   }
 
+  // Marks are classes of the square; `misplaced` belongs to its comma.
+  function drawSheetMarks() {
+    var marks = sheetCheck ? sheetCheck.marks : {};
+    Object.keys(Object.assign({}, sheetMarks, marks)).forEach(function (at) {
+      var mark = marks[at] || '';
+      var square = sheetSquares[at];
+      ['wrong', 'right', 'end'].forEach(function (name) { square.classList.toggle(name, mark === name); });
+      var comma = square.querySelector('.comma');
+      if (comma) comma.classList.toggle('misplaced', mark === 'misplaced');
+    });
+    sheetMarks = marks;
+  }
+
+  // Only shows the result: the sheet, its undo history and what is saved stay as they are.
+  function checkSheet() {
+    closeConfirm();
+    closePanel();
+    if (isStale()) refreshFromStorage();
+    var cells = S.currentSheet(book).cells;
+    var result = StackyChecker.check(cells);
+    var marks = {};
+    result.records.forEach(function (record) {
+      record.keys.forEach(function (at) { if (record.right && !marks[at]) marks[at] = 'right'; });
+      if (record.right) marks[record.keys[record.keys.length - 1]] = 'end';
+    });
+    result.records.forEach(function (record) {
+      record.commas.forEach(function (at) { marks[at] = 'misplaced'; });
+      record.wrong.forEach(function (at) { marks[at] = 'wrong'; });
+    });
+    var text = !result.checked ? T.sheetCheck.none :
+      fill(result.mistakes ? T.sheetCheck.wrong : T.sheetCheck.right, { count: result.checked }) +
+      (result.rest ? T.sheetCheck.rest : '');
+    sheetCheck = { cells: cells, marks: marks, text: text };
+    renderSheet();
+    var first = $('sheet-grid').querySelector('.wrong, .misplaced');
+    if (first) P.reveal($('sheet'), first.closest('.square'));
+  }
+
   // Redraws only the squares that have changed: the sheet is large.
   function renderSheet(newStatus) {
     var sheet = S.currentSheet(book);
@@ -509,6 +804,8 @@
       if (sheetDrawn[at] !== sheet.cells[at]) drawSheetCell(at, sheet.cells[at]);
     });
     sheetDrawn = sheet.cells;
+    if (sheetCheck && sheetCheck.cells !== sheet.cells) sheetCheck = null;
+    drawSheetMarks();
 
     var grid = $('sheet-grid');
     var active = sheetSquares[sheet.x + ',' + sheet.y];
@@ -520,23 +817,26 @@
     var direction = sheet.rtl ? T.rightToLeft : T.leftToRight;
     var cell = sheet.cells[sheet.x + ',' + sheet.y] || {};
     var text = T.symbols[cell.text] || cell.text || T.cellEmpty;
+    var mark = sheetMarks[sheet.x + ',' + sheet.y];
     active.classList.add('active');
     active.id = 'sheet-active';
     active.setAttribute('aria-label', fill(T.sheetSquare, {
-      row: sheet.y + 1, col: sheet.x + 1, text: cell.comma ? text + ', ' + T.cellComma : text
+      row: sheet.y + 1, col: sheet.x + 1, text: [text].concat(cell.comma ? T.cellComma : [],
+        mark ? (mark === 'wrong' || mark === 'misplaced' ? T.cellWrong : T.cellRight) : []).join(', ')
     }));
     grid.setAttribute('aria-activedescendant', 'sheet-active');
     grid.classList.toggle('rtl', sheet.rtl);
 
-    $('sheet-direction').textContent = sheet.rtl ? T.writeLeft : T.writeRight;
-    $('sheet-direction').setAttribute('aria-label', fill(T.direction, { direction: direction }));
+    $('sheet-title').textContent = fill(T.page, { number: S.currentPage(book).number });
+    $('sheet-left').setAttribute('aria-pressed', String(sheet.rtl));
+    $('sheet-right').setAttribute('aria-pressed', String(!sheet.rtl));
     $('sheet-small').setAttribute('aria-pressed', String(sheet.small));
     $('sheet-undo').disabled = !sheet.history.length;
     $('sheet-clear').disabled = S.isEmpty(sheet);
     savePage();
-    setMessage(sheet.small ? T.sheetSmallHint : fill(T.sheetHint, { direction: direction }),
-      newStatus || (book.pages.some(S.isUnsaved) ? T.notSaved : ''));
-    P.reveal($('sheet-paper'), active);
+    setMessage('sheet-head', sheet.small ? T.sheetSmallHint : fill(T.sheetHint, { direction: direction }),
+      newStatus || (sheetCheck ? sheetCheck.text : book.pages.some(S.isUnsaved) ? T.notSaved : ''));
+    P.reveal($('sheet'), active);
   }
 
   // Saves only what was written here. Moving the cursor or resizing must not save, or a window
@@ -569,7 +869,7 @@
   function refreshFromStorage() {
     refreshBook();
     closeConfirm(); // the question may be about content that has changed
-    if (view !== 'sheet') return;
+    if (pageView() !== 'sheet') return;
     renderTabs();
     renderSheet();
   }
@@ -577,6 +877,7 @@
   // Runs one StackySheet function on the current sheet.
   function onSheet(change, argument) {
     closeConfirm();
+    closePanel();
     if (isStale()) refreshFromStorage();
     var done = change(S.currentSheet(book), argument);
     renderSheet(done === false ? T.sheetEdge : '');
@@ -605,7 +906,7 @@
   }
 
   function askToClear() {
-    closeLevel();
+    closePanel();
     ask(T.confirmClear, function () { onSheet(S.clear); });
   }
 
@@ -627,7 +928,7 @@
   // After a page was opened, added or removed.
   function pagesChanged() {
     closeConfirm();
-    closeLevel();
+    closePanel();
     saveBook();
     renderTabs();
     renderSheet();
@@ -661,7 +962,7 @@
   function askToClosePage() {
     if (isStale()) refreshFromStorage();
     if (S.isEmpty(S.currentSheet(book))) return closePage();
-    closeLevel();
+    closePanel();
     ask(fill(T.confirmClose, { number: S.currentPage(book).number }), closePage);
   }
 
@@ -725,10 +1026,10 @@
   }
 
   function printWork() {
-    closeLevel();
+    closePanel();
     closeConfirm();
     focusView(); // or Enter would print again
-    if (printsSheet() && S.isEmpty(S.currentSheet(book))) return setMessage('', T.printEmpty);
+    if (printsSheet() && S.isEmpty(S.currentSheet(book))) return setMessage('sheet-head', '', T.printEmpty);
     preparePrint();
     window.print();
   }
@@ -759,8 +1060,10 @@
   }
 
   function updateScaleButtons() {
-    $('smaller').disabled = scale === SCALES[0];
-    $('bigger').disabled = scale === SCALES[SCALES.length - 1];
+    document.querySelectorAll('.smaller').forEach(function (button) { button.disabled = scale === SCALES[0]; });
+    document.querySelectorAll('.bigger').forEach(function (button) {
+      button.disabled = scale === SCALES[SCALES.length - 1];
+    });
   }
 
   // ---- Keyboard ----
@@ -797,7 +1100,7 @@
       backspace: function () { eraseWith(L.backspace); },
       remove: function () { eraseWith(L.erase); },
       main: checkOrNext,
-      escape: closeLevel
+      escape: function () {}
     },
     own: {
       digit: typeOwn,
@@ -821,14 +1124,16 @@
       backspace: function () { onSheet(S.backspace); },
       remove: function () { onSheet(S.erase); },
       main: function () { onSheet(S.newLine); },
-      escape: function () { closeLevel(); closeConfirm(); }
+      escape: function () {}
     }
   };
 
   function act(name, argument) {
     if (name === 'escape' && !$('confirm').hidden) return closeConfirm();
+    if (name === 'escape' && panel) return closePanel();
     closeConfirm();
-    if (name !== 'escape') closeLevel();
+    closePanel();
+    uncoverPaper();
     ACTIONS[view][name](argument);
   }
 
@@ -843,6 +1148,8 @@
     if (event.code === 'KeyM' || ['m', '\u043c'].includes(key.toLowerCase())) {
       return function () { onSheet(S.toggleSmall); };
     }
+    // P, or the first letter of the word on the button.
+    if (event.code === 'KeyP' || ['p', '\u043f'].includes(key.toLowerCase())) return checkSheet;
     if (key === ' ') return function () { onSheet(S.skip); };
     if (key === 'PageUp') return function () { openNextPage(-1); };
     if (key === 'PageDown') return function () { openNextPage(1); };
@@ -859,6 +1166,9 @@
     // The T key, in any layout, or the letter itself (Latin or Cyrillic).
     if (event.code === 'KeyT' || ['t', '\u0442'].includes(key.toLowerCase())) return toggleTable;
     if (view === 'sheet') return sheetActionFor(event);
+    if (view === 'paper' && (event.code === 'KeyK' || ['k', '\u043a'].includes(key.toLowerCase()))) {
+      return function () { closePanel(); toggleSteps(); };
+    }
     if (view === 'own' && OP_KEYS[key]) return function () { chooseOwnOp(OP_KEYS[key]); };
     if (view === 'own' && DOT_KEYS.concat(COMMA_KEYS).includes(key)) return function () { act('digit', ','); };
     if (view === 'paper' && COMMA_KEYS.includes(key)) return function () { act('digit', ','); };
@@ -928,6 +1238,7 @@
     '1234567890'.split('').forEach(function (digit) {
       var button = addButton($('pad'), digit, '', function () { act('digit', digit); });
       button.className = 'digit';
+      button.style.setProperty('--place', digit === '0' ? 11 : digit);
       button.tabIndex = -1; // the keyboard already has these keys
       $('pad').insertBefore(button, $('comma'));
     });
@@ -938,38 +1249,60 @@
     keepFocus('pad');
   }
 
-  // The pad of the blank sheet. In portrait the buttons go in this order; `place` is the position
-  // in landscape, where signs stand next to the digits like on a calculator.
+  // The pad of the blank sheet: digits, signs, marks. In landscape all buttons share one grid:
+  // `tall` is the order in it, `low` the order in a low window, with signs next to the digits.
   function buildSheetPad() {
     var pad = $('sheet-pad');
-    var places = ['1', '2', '3', '+', '4', '5', '6', '\u2212', '7', '8', '9', '\u00d7', '0', ',', '=', ':',
-      '(', ')', S.DOT, 'small', 'underline', 'bar', 'undo', 'erase', 'direction', 'clear', 'enter'];
+    var tall = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', 'erase', '+', '\u2212', '\u00d7', ':', '=', '(', ')',
+      'enter', 'underline', 'bar', 'small', 'dot', 'left', 'right', 'check'];
+    var low = ['1', '2', '3', '+', '\u2212', '(', '4', '5', '6', '\u00d7', ':', ')', '7', '8', '9', '=', 'enter',
+      'erase', ',', '0', 'small', 'dot', 'underline', 'bar', 'left', 'right', 'check'];
+    var group;
 
-    function add(name, text, label, action, className) {
-      var button = addButton(pad, text, label, function () {
-        closeLevel();
+    function add(name, text, label, action) {
+      var button = addButton(group, text, label, function () {
+        closePanel();
         action();
       });
-      button.className = className || '';
-      button.style.setProperty('--place', places.indexOf(name));
+      button.style.setProperty('--tall', tall.indexOf(name));
+      button.style.setProperty('--place', low.indexOf(name));
       return button;
     }
+    function symbols(text, className) {
+      text.split('').forEach(function (symbol) {
+        var button = add(symbol, symbol, T.symbols[symbol], function () { onSheet(S.write, symbol); });
+        button.className = className;
+        button.tabIndex = -1;
+      });
+    }
     function tool(name, text, label, action, className) {
-      add(name, text, label, action, 'tool ' + (className || '')).id = 'sheet-' + name;
+      var button = add(name, '', label, action);
+      button.className = className;
+      button.id = 'sheet-' + name;
+      button.appendChild(icon(name));
+      if (text) addElement(button, 'span', '', text);
     }
 
-    ('1234567890+\u2212\u00d7:=,()' + S.DOT).split('').forEach(function (symbol) {
-      add(symbol, symbol, T.symbols[symbol], function () { onSheet(S.write, symbol); }).tabIndex = -1;
-    });
-    tool('small', T.small, T.smallLabel, function () { onSheet(S.toggleSmall); });
-    tool('underline', '', T.underline, function () { onSheet(S.underline); }, 'icon');
-    tool('bar', '', T.bar, function () { onSheet(S.toggleBar); }, 'icon');
-    tool('direction', '', '', function () { onSheet(S.toggleDirection); }, 'double');
-    tool('undo', T.undo, T.undoLabel, function () { onSheet(S.undo); });
-    tool('erase', '\u232b', T.eraseSquare, function () { onSheet(S.backspace); }, 'sign');
-    tool('clear', T.clear, '', askToClear, 'double');
-    tool('enter', T.newLine, T.newLineLabel, function () { onSheet(S.newLine); }, 'double');
+    group = addElement(pad, 'div', 'keys-digits');
+    symbols('1234567890', 'digit');
+    group = addElement(pad, 'div', 'keys-signs');
+    symbols('+\u2212\u00d7:=()', 'sign');
+    symbols(',', 'sign comma-key');
+    tool('erase', '', T.eraseSquare, function () { onSheet(S.backspace); }, 'sign erase-key');
+    group = addElement(pad, 'div', 'keys-marks');
+    tool('underline', T.underline, T.underlineLabel, function () { onSheet(S.underline); }, 'mark');
+    tool('bar', T.bar, T.barLabel, function () { onSheet(S.toggleBar); }, 'mark');
+    tool('small', T.small, T.smallLabel, function () { onSheet(S.toggleSmall); }, 'mark');
+    tool('dot', T.dotShort, T.symbols[S.DOT], function () { onSheet(S.write, S.DOT); }, 'mark');
+    tool('left', T.writeLeft, fill(T.direction, { direction: T.rightToLeft }), function () { setDirection(true); }, 'sign mark way');
+    tool('right', T.writeRight, fill(T.direction, { direction: T.leftToRight }), function () { setDirection(false); }, 'sign mark way');
+    tool('enter', T.newLine, T.newLineLabel, function () { onSheet(S.newLine); }, 'sign mark');
+    tool('check', T.check, T.check, checkSheet, 'sign mark');
+    $('sheet-check').setAttribute('aria-keyshortcuts', 'P');
+    onTap('sheet-undo', function () { onSheet(S.undo); });
+    onTap('sheet-clear', askToClear);
     keepFocus('sheet-pad');
+    keepFocus('sheet-head');
   }
 
   function buildSheet() {
@@ -1013,6 +1346,7 @@
     });
     for (var places = 0; places <= L.MAX_PLACES; places++) addPlacesButton(places);
     onTap('own-back', function () { show('paper'); });
+    onTap('own-show', function () { act('main'); });
     keepFocus('own');
   }
 
@@ -1037,7 +1371,7 @@
           updateSettings();
           startGenerated();
           if (!inPanel) return;
-          openLevel(); // several settings can be changed one after another
+          openPanel('level'); // several settings can be changed one after another
           button.focus();
         }, inPanel);
       });
@@ -1059,20 +1393,17 @@
     $('choice-remainder').hidden = settings.op !== ':' || settings.decimals > 0;
     $('decimals-label').textContent = settings.op === ':' ? T.decimalsQuotient : T.decimals;
     $('choice-secondDecimal').hidden = !twoNumbers || !settings.decimals;
+    $('level-text').textContent = levelText();
   }
 
-  function openLevel() {
-    $('level').hidden = false;
-    $('open-level').setAttribute('aria-expanded', 'true');
-  }
-
-  function closeLevel() {
-    var hadFocus = !$('level').hidden && document.activeElement &&
-      document.activeElement.closest('#level, #open-level');
-    $('level').hidden = true;
-    $('open-level').setAttribute('aria-expanded', 'false');
-    // Otherwise Enter would press the button again instead of checking the answer.
-    if (hadFocus) focusView();
+  function levelText() {
+    var twoNumbers = settings.op === '*' || settings.op === ':';
+    var parts = [T.levels.digits];
+    if (twoNumbers) parts.push(T.levels.second);
+    if (settings.decimals) parts.push(T.levels.decimals);
+    else if (!twoNumbers) parts.push(settings.regroup ? T.levels.regroup : T.levels.noRegroup);
+    else if (settings.op === ':') parts.push(settings.remainder ? T.levels.remainder : T.levels.noRemainder);
+    return fill(parts.join(''), settings);
   }
 
   function buildSettings() {
@@ -1095,19 +1426,25 @@
     updateSettings();
 
     onTap('new', function () { replaceExample(startGenerated); });
-    onTap('open-own', function () { if (view === 'own') show('paper'); else openOwn(); });
+    onTap('open-own', openOwn);
+    onTap('open-paper', function () { if (view !== 'paper') show('paper'); });
     onTap('open-sheet', function () { show(view === 'sheet' ? 'paper' : 'sheet'); });
     onTap('open-table', toggleTable);
-    onTap('open-level', function () { closeConfirm(); if ($('level').hidden) openLevel(); else closeLevel(); });
-    onTap('smaller', function () { changeScale(-1); focusView(); });
-    onTap('bigger', function () { changeScale(1); focusView(); });
-    updateScaleButtons();
-    function closeOutside(event) {
-      if (!event.target.closest('#level, #open-level, #confirm')) closeLevel();
+    onTap('open-steps', toggleSteps);
+    onTap('close-steps', toggleSteps);
+    $('paper').addEventListener('scroll', placeNotes);
+    document.querySelectorAll('.smaller').forEach(function (button) {
+      button.addEventListener('click', function () { resize(-1); });
+    });
+    document.querySelectorAll('.bigger').forEach(function (button) {
+      button.addEventListener('click', function () { resize(1); });
+    });
+    // From the menu the size can be changed several times.
+    function resize(step) {
+      changeScale(step);
+      if (!panel) focusView();
     }
-    // pointerdown too: iOS Safari sends no click for blank areas.
-    document.addEventListener('click', closeOutside);
-    document.addEventListener('pointerdown', closeOutside);
+    updateScaleButtons();
   }
 
   function translatePage() {
@@ -1125,19 +1462,21 @@
   buildSheet();
   buildSettings();
   buildPrint();
+  buildPanels();
   // After a reload the child finds everything as it was.
   saveExample(); // a new example, if there was none
   status = checkStatus();
+  statusTitle = checkTitle();
   view = screen.backTo; // for the multiplication table
   show(screen.view);
 
   // Rotation, window resize, browser zoom: same view and same digits, new paper. Scrollbars do
   // not change the outer size, so drawing cannot trigger itself again.
-  var drawnSize = '';
   new ResizeObserver(function () {
-    var size = $('work').offsetWidth + 'x' + $('work').offsetHeight;
-    if (size === drawnSize || !$('work').offsetWidth) return; // no size while printing
-    drawnSize = size;
-    if (view !== 'own') drawView();
+    if (workSize() === drawnSize || !$('work').offsetWidth) return; // no size while printing
+    drawView();
   }).observe($('work'));
+
+  // The name of the place and the hint depend on the width of the letters.
+  if (document.fonts) document.fonts.ready.then(function () { if (pageView() === 'paper') placeNotes(); });
 })();

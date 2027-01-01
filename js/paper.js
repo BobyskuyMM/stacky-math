@@ -5,29 +5,39 @@
 var StackyPaper = (function () {
   'use strict';
 
-  var MAX_AUTO = 112;     // largest square chosen automatically; "A+" can go beyond it
   var MIN_SQUARE = 28;
   var MAX_SQUARE = 220;
-  var PADDING = 4;        // room for the frame of a cell at the edge, same as in style.css
   var SCROLLBAR = 16;
 
-  // spec: { rows, cols, minAuto, scale, fill }. The content is fitted to the free space, but not
+  // spec: { rows, cols, minAuto, scale, ... }. The content is fitted to the free space, but not
   // below minAuto; then it is scaled. If it no longer fits, the paper scrolls inside itself.
-  // With `fill` the content always covers the free space, so there are no squares around it.
+  //   maxAuto     largest square chosen automatically; "A+" can go beyond it
+  //   spareCols   empty columns to leave room for beside the content
+  //   above, below  rows that belong to the content but have no squares in the returned map
+  //   width       the content stands in this part of the paper, from the left (default: all of it)
+  //   middle      centre the content vertically, otherwise it stands at the top
+  //   exact       no squares around the content
+  //   fill        the content always covers the free space, so there are no squares around it
+  // Otherwise the squares go on to the edges of the paper, the last ones cut off as in a notebook.
   function measure(scroller, spec) {
-    var w = scroller.offsetWidth - 2 * PADDING - 1; // 1px for the outer line
-    var h = scroller.offsetHeight - 2 * PADDING - 1;
-    var fit = Math.min(w / (spec.cols + 1), h / spec.rows); // one spare column when there is room
-    if (fit < spec.minAuto) fit = Math.min(w / spec.cols, h / spec.rows, spec.minAuto);
-    var square = Math.min(Math.max(fit, spec.minAuto), MAX_AUTO) * spec.scale;
+    var w = scroller.offsetWidth;
+    var h = scroller.offsetHeight;
+    var room = Math.min(spec.width || w, w);
+    var rows = spec.rows + (spec.above || 0) + (spec.below || 0);
+    var fit = Math.min(room / (spec.cols + (spec.spareCols || 0)), h / rows);
+    if (fit < spec.minAuto) fit = Math.min(room / spec.cols, h / rows, spec.minAuto);
+    var square = Math.min(Math.max(fit, spec.minAuto), spec.maxAuto) * spec.scale;
     square = Math.floor(Math.min(Math.max(square, MIN_SQUARE), MAX_SQUARE));
     if (spec.fill) square = Math.max(square, Math.ceil(w / spec.cols), Math.ceil(h / spec.rows));
-    var tall = spec.rows * square > h;
-    var wide = spec.cols * square > w;
+    var wide = spec.cols * square > room;
+    var tall = rows * square > h - (wide ? SCROLLBAR : 0);
+    var around = !spec.exact && !spec.fill;
     return {
-      square: square,
-      cols: Math.max(spec.cols, Math.floor((w - (tall ? SCROLLBAR : 0)) / square)),
-      rows: Math.max(spec.rows, Math.floor((h - (wide ? SCROLLBAR : 0)) / square))
+      square: square, wide: wide, tall: tall,
+      cols: Math.max(spec.cols, around ? Math.ceil(w / square) : 0),
+      rows: Math.max(rows, around ? Math.ceil(h / square) : 0),
+      left: wide || !around ? 0 : Math.round((Math.floor(room / square) - spec.cols) / 2),
+      top: (spec.above || 0) + (tall || !spec.middle ? 0 : Math.floor((Math.floor(h / square) - rows) / 2))
     };
   }
 
@@ -38,14 +48,19 @@ var StackyPaper = (function () {
     return square;
   }
 
-  // Fills `scroller` with paper and the example in the middle of it. Returns a map from "x,y"
-  // (squares of the example) to elements.
+  // Fills `scroller` with paper and the example on it. Returns a map from "x,y" (squares of the
+  // example) to elements.
   function draw(scroller, spec) {
-    var grid = scroller.firstElementChild;
+    var grid = scroller.querySelector('.grid');
     var size = measure(scroller, spec);
-    var left = Math.floor((size.cols - spec.cols) / 2);
-    var top = Math.floor((size.rows - spec.rows) / 2);
+    var left = size.left;
+    var top = size.top;
     var squares = {};
+    // Cut off squares at the edges must not make the paper scroll.
+    scroller.style.overflowX = size.wide ? 'auto' : 'hidden';
+    scroller.style.overflowY = size.tall ? 'auto' : 'hidden';
+    if (!size.wide) scroller.scrollLeft = 0;
+    if (!size.tall) scroller.scrollTop = 0;
     grid.textContent = '';
     grid.style.setProperty('--square', size.square + 'px');
     grid.style.setProperty('--cols', size.cols);
@@ -102,10 +117,14 @@ var StackyPaper = (function () {
     var box = square.getBoundingClientRect();
     var marginX = Math.max(0, Math.min(box.width, (view.width - box.width) / 2 - SCROLLBAR));
     var marginY = Math.max(0, Math.min(box.height, (view.height - box.height) / 2 - SCROLLBAR));
-    scroller.scrollLeft += Math.min(0, box.left - marginX - view.left) +
-      Math.max(0, box.right + marginX - view.right);
-    scroller.scrollTop += Math.min(0, box.top - marginY - view.top) +
-      Math.max(0, box.bottom + marginY - view.bottom);
+    if (scroller.style.overflowX !== 'hidden') {
+      scroller.scrollLeft += Math.min(0, box.left - marginX - view.left) +
+        Math.max(0, box.right + marginX - view.right);
+    }
+    if (scroller.style.overflowY !== 'hidden') {
+      scroller.scrollTop += Math.min(0, box.top - marginY - view.top) +
+        Math.max(0, box.bottom + marginY - view.bottom);
+    }
   }
 
   return {

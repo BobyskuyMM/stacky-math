@@ -1,4 +1,5 @@
-// The blank sheets: free writing on squared paper, like in a notebook. Nothing is checked here.
+// The blank sheets: free writing on squared paper, like in a notebook. What is written is checked
+// in checker.js, and only when the pupil asks.
 // No DOM. Loaded as a plain <script> in the browser and with require() in tests.
 //
 // A book is { pages, current, text }, a page is { number, sheet, text, saved }. `text` is what the
@@ -8,6 +9,11 @@
 // horizontal line under the square, `left` the vertical line at its left edge (division bar), `comma`
 // a decimal comma on its right edge. Sheets of earlier versions may have a comma as `text`.
 // cells is never changed in place, so an undo step is just the previous object.
+//
+// The writing direction changes by itself. Writing goes to the right; a line drawn under a column with
+// +, − or × puts the cursor under its last digit and turns the writing to the left. `work` is the area
+// of that column: outside it writing goes to the right again. The direction button ends this until the
+// next such line.
 var StackySheet = (function () {
   'use strict';
 
@@ -23,8 +29,10 @@ var StackySheet = (function () {
     return {
       cells: {}, x: START.x, y: START.y,
       rtl: false,    // writing direction: false = left to right
+      work: null,    // { from, to, top, bottom } while the direction follows a column, see above
       small: false,  // the next digit is a small one
       lineX: null,   // column where the current line began; null = nothing written in it yet
+      entered: null, // "x,y" where Enter has put the cursor; see signBeside
       atEdge: false, // the cursor should have moved on, but the page ends here
       history: []
     };
@@ -41,7 +49,7 @@ var StackySheet = (function () {
   }
 
   function remember(sheet) {
-    sheet.history.push({ cells: sheet.cells, x: sheet.x, y: sheet.y, lineX: sheet.lineX, atEdge: sheet.atEdge });
+    sheet.history.push({ cells: sheet.cells, x: sheet.x, y: sheet.y, lineX: sheet.lineX, entered: sheet.entered, atEdge: sheet.atEdge });
     if (sheet.history.length > MAX_UNDO) sheet.history.shift();
     sheet.cells = Object.assign({}, sheet.cells);
   }
@@ -67,12 +75,32 @@ var StackySheet = (function () {
     if (sheet.atEdge && cellAt(sheet, sheet.x, sheet.y).text) return false;
     var small = symbol === DOT || (sheet.small && /\d/.test(symbol));
     remember(sheet);
+    if (signBeside(sheet, symbol)) {
+      patch(sheet, sheet.x - 1, sheet.y, { text: symbol, small: false });
+      sheet.small = false;
+      sheet.lineX = sheet.x; // the number begins here, and so does the next line
+      return true;
+    }
     patch(sheet, sheet.x, sheet.y, { text: symbol, small: small });
     sheet.small = false;
     if (small) return true;
     if (sheet.lineX === null) sheet.lineX = sheet.x;
     advance(sheet);
     return true;
+  }
+
+  // After Enter the cursor is under the first digit of the number above. A sign typed there goes one
+  // square to the left, and the cursor stays, so that the digits stand in columns. Only if that square
+  // is free, and only right after Enter: a square the pupil has chosen is used as it is.
+  function signBeside(sheet, symbol) {
+    var x = sheet.x;
+    var y = sheet.y;
+    if (!COLUMN_SIGNS.includes(symbol) || sheet.rtl || sheet.lineX !== null || x === 0) return false;
+    if (sheet.entered !== x + ',' + y || cellAt(sheet, x, y).text) return false;
+    var beside = cellAt(sheet, x - 1, y);
+    if (beside.text || beside.comma) return false;
+    var above = numberInRow(sheet.cells, y - 1, x, x);
+    return Boolean(above && above.plain && above.from === x);
   }
 
   // The comma stands between two squares and the cursor stays. It follows the digit in this square;
@@ -92,7 +120,15 @@ var StackySheet = (function () {
     sheet.x = clamp(x, COLS - 1);
     sheet.y = clamp(y, ROWS - 1);
     sheet.lineX = null;
+    sheet.entered = null;
     sheet.atEdge = false;
+    followColumn(sheet);
+  }
+
+  function followColumn(sheet) {
+    var work = sheet.work;
+    if (!work) return;
+    sheet.rtl = sheet.x >= work.from && sheet.x <= work.to && sheet.y >= work.top && sheet.y <= work.bottom;
   }
 
   // Moving along the line keeps its beginning, so a digit can be fixed before pressing Enter.
@@ -103,12 +139,25 @@ var StackySheet = (function () {
     if (y !== sheet.y) return select(sheet, x, y);
     sheet.x = x;
     sheet.atEdge = false;
+    followColumn(sheet);
   }
 
-  // Next line, under the square where the current one began.
+  // Next line, under the square where the current one began. After a partial product it is the place
+  // for the next one, a column further to the left; after the answer of a column, a new record.
   function newLine(sheet) {
     if (sheet.y === ROWS - 1) return; // the page ends here; do not write over this line
-    select(sheet, sheet.lineX === null ? sheet.x : sheet.lineX, sheet.y + 1);
+    select(sheet, nextLineX(sheet), sheet.y + 1);
+    sheet.entered = sheet.x + ',' + sheet.y;
+  }
+
+  function nextLineX(sheet) {
+    var answer = sheet.work && sheet.rtl && runAt(sheet, sheet.lineX === null ? sheet.x : sheet.lineX, sheet.y);
+    if (answer) {
+      var above = columnAbove(sheet.cells, sheet.y, answer.from, answer.to);
+      if (above.partial > 0 && answer.to > 0) return answer.to - 1;
+      if (above.finished) return above.from;
+    }
+    return sheet.lineX === null ? sheet.x : sheet.lineX;
   }
 
   // The line in progress now begins at its other end: after "278" written to the right, switching
@@ -119,6 +168,111 @@ var StackySheet = (function () {
       sheet.lineX = full ? sheet.x : clamp(sheet.x - step(sheet), COLS - 1);
     }
     sheet.rtl = !sheet.rtl;
+    sheet.work = null;
+  }
+
+  // ---- Columns of numbers ----
+
+  var COLUMN_SIGNS = '+\u2212\u00d7';
+
+  function isWritten(cell) { return Boolean(cell && cell.text && !cell.small); }
+
+  // The number that stands in row y at the columns from..to, perhaps only in some of them:
+  // { y, from, to, sign, bar } or null. from and to are its first and last digit, `sign` stands left of
+  // it, maybe a few squares away. `plain`: nothing but one number and its sign.
+  function numberInRow(cells, y, from, to) {
+    function at(x) { return cells[x + ',' + y]; }
+    var first = null;
+    var last = null;
+    for (var x = from; x <= to; x++) {
+      if (!isWritten(at(x))) continue;
+      if (first === null) first = x;
+      last = x;
+    }
+    if (first === null) return null;
+    while (isWritten(at(first - 1))) first--;
+    while (isWritten(at(last + 1))) last++;
+    var row = { y: y, from: first, to: last, sign: '', plain: true, bar: false };
+    for (x = first; x <= last + 1; x++) if (at(x) && at(x).left) row.bar = true;
+    if (COLUMN_SIGNS.includes(at(first).text)) {
+      row.sign = at(first).text;
+      do row.from++; while (row.from <= last && !isWritten(at(row.from)));
+    } else {
+      for (x = first - 1; x >= Math.min(first, from) - 3 && !isWritten(at(x));) x--;
+      if (isWritten(at(x)) && COLUMN_SIGNS.includes(at(x).text) && !isWritten(at(x - 1))) row.sign = at(x).text;
+    }
+    if (row.from > last) return null; // only a sign
+    for (x = row.from; x <= last; x++) {
+      if (!isWritten(at(x)) || !/[\d,]/.test(at(x).text)) row.plain = false;
+    }
+    return row;
+  }
+
+  // The column of numbers that ends in row y: { rows (from the top), from, to, sign, line, division }.
+  // It begins under the nearest line above (`line` = its row, or null) or under the first row that is
+  // not one number. `division`: somewhere above is a division bar, so these are steps of a division.
+  function columnAt(cells, y, from, to) {
+    var column = { rows: [], from: from, to: to, sign: '', line: null, division: false };
+    function hasLine(y) {
+      for (var x = column.from; x <= column.to; x++) if ((cells[x + ',' + y] || {}).under) return true;
+      return false;
+    }
+    // Short partial products stand like stairs: the one above may begin right of this one.
+    function rowAt(y) {
+      return numberInRow(cells, y, column.from, column.to) ||
+        (column.rows.length && !column.sign ? numberInRow(cells, y, column.to + 1, column.to + 1) : null);
+    }
+    for (var row; y >= 0 && (row = rowAt(y)); y--) {
+      if (column.rows.length && hasLine(y)) {
+        column.line = y;
+        break;
+      }
+      column.division = column.division || row.bar;
+      if (!row.plain) break;
+      column.rows.unshift(row);
+      column.from = column.rows.length === 1 ? row.from : Math.min(column.from, row.from);
+      column.to = column.rows.length === 1 ? row.to : Math.max(column.to, row.to);
+      column.sign = column.sign || row.sign;
+    }
+    if (column.line !== null && !column.division) {
+      column.division = columnAt(cells, column.line, column.from, column.to).division;
+    }
+    return column;
+  }
+
+  function digitCount(cells, row) {
+    var count = 0;
+    for (var x = row.from; x <= row.to; x++) if (/\d/.test(cells[x + ',' + row.y].text)) count++;
+    return count;
+  }
+
+  // Can the line under this column be followed by an answer? Returns '+', '−', '×' or ''. The sum of
+  // partial products needs no sign.
+  function operationOf(cells, column) {
+    if (column.rows.length < 2 || column.division) return '';
+    if (column.sign) return column.sign;
+    return column.line !== null && partialsUnder(cells, column) ? '+' : '';
+  }
+
+  // How many partial products belong under the line above this column; 0 if it is no multiplication.
+  function partialsUnder(cells, column) {
+    var above = columnAt(cells, column.line, column.from, column.to);
+    if (above.division || above.rows.length < 2 || above.sign !== '\u00d7') return 0;
+    var digits = digitCount(cells, above.rows[above.rows.length - 1]);
+    return digits > 1 ? digits : 0;
+  }
+
+  // What the number in row y, columns from..to, is in the column above it: a partial product with
+  // more to come (`partial` = how many) or the answer (`finished`; the column begins at `from`).
+  function columnAbove(cells, y, from, to) {
+    var column = columnAt(cells, y, from, to);
+    if (column.line === null) return { partial: 0, finished: false, from: from };
+    var partials = partialsUnder(cells, column);
+    var above = columnAt(cells, column.line, column.from, column.to);
+    return {
+      partial: Math.max(0, partials - column.rows.length),
+      finished: !partials && Boolean(operationOf(cells, above)), from: Math.min(above.from, column.from)
+    };
   }
 
   // ---- Lines ----
@@ -136,14 +290,18 @@ var StackySheet = (function () {
     return run;
   }
 
+  // The number at the cursor or next to it: { from, to } or null.
+  function runNearby(sheet) {
+    return runAt(sheet, sheet.x, sheet.y) || runAt(sheet, sheet.x - step(sheet), sheet.y) ||
+      runAt(sheet, sheet.x + step(sheet), sheet.y);
+  }
+
   // Columns of the number at the cursor or next to it, widened to the numbers above it.
-  function columnsToUnderline(sheet) {
+  function columnsToUnderline(sheet, run, column) {
     var y = sheet.y;
-    var run = runAt(sheet, sheet.x, y) || runAt(sheet, sheet.x - step(sheet), y) ||
-      runAt(sheet, sheet.x + step(sheet), y);
     if (!run) return [];
-    var from = run.from;
-    var to = run.to;
+    var from = column ? Math.min(run.from, column.from) : run.from;
+    var to = column ? Math.max(run.to, column.to) : run.to;
     for (var x = run.from; x <= run.to; x++) {
       var above = runAt(sheet, x, y - 1);
       if (above) {
@@ -157,18 +315,39 @@ var StackySheet = (function () {
   }
 
   // Draws the line under the whole number. Pressed again on the number: removes it. Next to a
-  // finished line, or with no number nearby: one square, and the cursor moves on.
+  // finished line, or with no number nearby: one square, and the cursor moves on. Under a column the
+  // cursor goes to where the answer begins, if nothing is written there yet.
   function underline(sheet) {
     function isLined(x) { return Boolean(cellAt(sheet, x, sheet.y).under); }
-    var columns = columnsToUnderline(sheet);
+    var run = runNearby(sheet);
+    var column = run && columnAt(sheet.cells, sheet.y, run.from, run.to);
+    var operation = column ? operationOf(sheet.cells, column) : '';
+    var columns = columnsToUnderline(sheet, run, operation && column);
     var single = columns.every(isLined) && !columns.includes(sheet.x);
     if (single) columns = [sheet.x];
     var on = !columns.every(isLined);
     remember(sheet);
     columns.forEach(function (x) { patch(sheet, x, sheet.y, { under: on }); });
-    if (!single) return;
+    if (!single) {
+      if (on && operation) goToAnswer(sheet, column, operation);
+      return;
+    }
     if (sheet.lineX === null) sheet.lineX = sheet.x;
     advance(sheet);
+  }
+
+  function goToAnswer(sheet, column, operation) {
+    if (sheet.y === ROWS - 1 || isWritten(cellAt(sheet, column.to, sheet.y + 1))) return;
+    var last = column.rows[column.rows.length - 1];
+    var more = operation === '\u00d7' ? digitCount(sheet.cells, last) : 1; // the answer is longer
+    var previous = sheet.history[sheet.history.length - 1];
+    previous.turned = { rtl: sheet.rtl, work: sheet.work };
+    sheet.work = {
+      from: column.from - more - 1, to: column.to + 1,
+      top: column.rows[0].y - 1, // with the row for carry digits
+      bottom: sheet.y + (more > 1 ? more + 1 : 1)
+    };
+    select(sheet, column.to, sheet.y + 1);
   }
 
   function toggleBar(sheet) {
@@ -225,13 +404,19 @@ var StackySheet = (function () {
   function clear(sheet) {
     if (isEmpty(sheet)) return;
     remember(sheet);
+    sheet.history[sheet.history.length - 1].turned = { rtl: sheet.rtl, work: sheet.work };
     sheet.cells = {};
+    if (sheet.work) sheet.rtl = false;
+    sheet.work = null;
     select(sheet, START.x, START.y);
   }
 
   function undo(sheet) {
     var previous = sheet.history.pop();
-    if (previous) Object.assign(sheet, previous);
+    if (!previous) return;
+    var turned = previous.turned || {};
+    delete previous.turned;
+    Object.assign(sheet, previous, turned);
   }
 
   // ---- Pages ----
@@ -287,7 +472,7 @@ var StackySheet = (function () {
   }
 
   function serialize(sheet) {
-    return JSON.stringify({ cells: sheet.cells, x: sheet.x, y: sheet.y, rtl: sheet.rtl });
+    return JSON.stringify({ cells: sheet.cells, x: sheet.x, y: sheet.y, rtl: sheet.rtl, work: sheet.work || undefined });
   }
 
   function parseObject(text) {
@@ -316,6 +501,10 @@ var StackySheet = (function () {
     });
     if (Number.isInteger(saved.x) && Number.isInteger(saved.y)) select(sheet, saved.x, saved.y);
     sheet.rtl = saved.rtl === true;
+    var work = saved.work;
+    if (work && ['from', 'to', 'top', 'bottom'].every(function (side) { return Number.isInteger(work[side]); })) {
+      sheet.work = { from: work.from, to: work.to, top: work.top, bottom: work.bottom };
+    }
     sheet.atEdge = sheet.x === (sheet.rtl ? 0 : COLS - 1);
     return sheet;
   }
@@ -366,6 +555,7 @@ var StackySheet = (function () {
       if (old) {
         select(page.sheet, old.sheet.x, old.sheet.y);
         page.sheet.rtl = old.sheet.rtl;
+        page.sheet.work = old.sheet.work;
         page.sheet.atEdge = old.sheet.atEdge;
       }
       return page;
@@ -387,6 +577,8 @@ var StackySheet = (function () {
     toggleDirection: toggleDirection,
     underline: underline,
     toggleBar: toggleBar,
+    numberInRow: numberInRow,
+    columnAt: columnAt,
     erase: erase,
     backspace: backspace,
     isEmpty: isEmpty,
