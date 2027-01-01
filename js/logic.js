@@ -698,7 +698,7 @@ var StackyLogic = (function () {
 
   // input: '0'..'9', ',' or '.'. Both are the comma, but where a borrow dot can stand '.' is the
   // dot; ',' is too if the numbers are whole. There '9' is a 9 and '0' a 10 (one key, because '1' is the
-  // dot); a dot and a 10 in the same cell are kept both. Returns true if it was accepted.
+  // dot); a dot and a 10 in the same cell are kept both, until the next key. Returns true if it was accepted.
   function type(session, input) {
     if (session.solved) return false;
     var inBorrow = session.problem.cells[session.active].kind === 'borrow';
@@ -728,9 +728,10 @@ var StackyLogic = (function () {
   }
 
   // The mark to write: with the other one that is already there, unless that has been marked as wrong.
+  // If both are there, the new one replaces them: otherwise a dot made by mistake could not be typed over.
   function borrowMark(session, mark, other) {
     var written = session.values[session.active];
-    return !session.wrong[session.active] && (written === other || written === '.10') ? '.10' : mark;
+    return !session.wrong[session.active] && written === other ? '.10' : mark;
   }
 
   function erase(session) {

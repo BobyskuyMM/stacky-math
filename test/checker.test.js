@@ -136,6 +136,19 @@ test('multiplication with partial products', () => {
   assert.equal(verdict('  2,4', '* 1,5', '  ___', '  120', '  24', ' ____', '  3,60'), 'right');
 });
 
+test('a multiplication without the line above the sum', () => {
+  assert.equal(verdict('  12', '* 12', '  __', '  24', ' 12', ' 144'), 'right');
+  assert.equal(verdict('  12', '* 12', '  __', '  24', ' 12', ' 144', ' ___'), 'right', 'the line is under the sum');
+  assert.equal(verdict('  12', '* 12', '  __', '  24', ' 12', '  44'), 'none', 'unfinished');
+  assert.equal(verdict('  123', '* 456', '  ___', '  738', ' 615', '492', '56088'), 'right');
+  assert.equal(verdict('  205', '* 104', '  ___', '  820', '205', '21320'), 'right');
+  assert.equal(verdict('  2,4', '* 1,5', '  ___', '  120', '  24', '  3,60'), 'right');
+  assert.equal(verdict('   88', '*  61', '   __', '  528', ' 5368'), 'right', 'a product is left out');
+  assert.deepEqual(marks('  12', '* 12', '  __', '  24', ' 12', ' 145'), ['8,6']);
+  assert.deepEqual(marks('  12', '* 12', '  __', '  25', ' 12', ' 144'), ['8,4']);
+  assert.equal(verdict('  12', '* 12', '  __', '  24', ' 12', ' 144', '  35', '  __', '  35'), 'none');
+});
+
 test('division with a bar', () => {
   assert.equal(verdict(' 738|6', '-6  |123', ' _', ' 13', '-12', ' __', '  18', ' -18', '  __', '   0'), 'right');
   assert.equal(verdict(' 738|6', '-6  |124', ' _', ' 13'), 'wrong');
@@ -224,8 +237,8 @@ test('right multiplications are never wrong', () => {
         if (digit === '0' && random(2)) return;
         put(s, 20 - place, y++, String(a * digit), random(4) > 0, what);
       });
-      if (y > 6) line(s, y - 1, 12, 20);
-      else continue;
+      if (y <= 6) continue;
+      if (i % 2) line(s, y - 1, 12, 20); // every second time the line is forgotten
     }
     put(s, 20, y, decimal(a * b, p + q), random(4) > 0, what);
     assert.equal(never(s, what).checked, 1, what);

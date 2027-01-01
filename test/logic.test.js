@@ -357,6 +357,12 @@ test('9 and 10 above a column, as in textbooks, are right where a ten was borrow
   assert.deepEqual(checkMark('5,02', '1,37', 1, '9'), ['9', true]);
 });
 
+test('a key pressed where the dot and 10 are already written replaces them', () => {
+  assert.deepEqual(checkMark(502, 137, 0, '.', '0', '0'), ['10', true]);
+  assert.deepEqual(checkMark(502, 137, 2, '.', '0', '.'), ['1', true]);
+  assert.deepEqual(checkMark(502, 137, 1, '.', '0', '9'), ['9', true]);
+});
+
 test('9 and 10 in a wrong place are marked', () => {
   assert.deepEqual(checkMark(502, 137, 2, '9'), ['9', false]);
   assert.deepEqual(checkMark(502, 137, 2, '0'), ['10', false]);

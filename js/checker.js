@@ -339,7 +339,8 @@ var StackyChecker = (function (Sheet) {
     }
     var partials = rows.map(function (row) { return readRow(page, row); });
     if (partials.includes(null)) return;
-    var wrong = partials.reduce(function (all, partial) { return all.concat(wrongInPartial(a, b, partial, column.to)); }, []);
+    var marks = partials.map(function (partial) { return wrongInPartial(a, b, partial, column.to); });
+    var wrong = marks.reduce(function (all, keys) { return all.concat(keys); }, []);
     if (rows.length === 1) { // a partial product or the whole answer at once: wrong only if it is neither
       if (!wrong.length || direct.state !== 'wrong') return;
       return addResult(page, columnKeys(page, column, rows), [direct, { wrong: wrong }]);
@@ -347,6 +348,21 @@ var StackyChecker = (function (Sheet) {
     var final = second && second.answer;
     var result = final ? compare(final.number, value, scale) : { state: 'unfinished' };
     var keys = columnKeys(page, column, rows.concat(final || []));
+    if (result.state !== 'right') {
+      // The line above the sum may be missing, then the sum stands among the partial products.
+      var sums = partials.map(function (partial) { return compare(partial, value, scale); });
+      var at = sums.findIndex(function (sum, i) { return sum.state === 'right' && (!final || marks[i].length); });
+      if (at > 0 && final) return; // and it is not clear what stands under the line
+      var last = partials.length - 1;
+      if (at < 0 && !final && marks[last].length &&
+        (sums[last].state === 'unfinished' || addsUp(partials.slice(0, last), a, b, column.to))) at = last;
+      if (at > 0) {
+        result = sums[at];
+        keys = columnKeys(page, column, rows.slice(0, at + 1));
+        partials = partials.slice(0, at);
+        wrong = marks.slice(0, at).reduce(function (all, keys) { return all.concat(keys); }, []);
+      }
+    }
     if (second) done[second.line] = true;
     if (result.state === 'right') {
       // A strange partial product in a sum that is right was perhaps meant so.
