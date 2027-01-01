@@ -298,18 +298,51 @@ main {
   #sheet-pad { gap: 4px; }
 }
 
+/* ---- On paper: only #print, in black. Lines are borders, because browsers do not print
+   backgrounds. Sizes in mm belong to the constants in print.js. ---- */
+#print { display: none; }
+@page { size: A4 portrait; margin: 12mm; }
+@media print {
+  body { display: block; min-height: 0; padding: 0; background: none; color: #000; }
+  body > :not(#print) { display: none !important; }
+  #print { display: block; font-size: 4.5mm; }
+  .print-name { height: 18mm; display: flex; gap: 3mm; align-items: flex-start; padding-top: 4mm; }
+  .print-name .blank { flex: 1; height: 1.35em; border-bottom: .3mm solid #000; }
+  .print-name .date { flex: none; width: 40mm; }
+  .print-page + .print-page { break-before: page; }
+  .print-label { height: 8mm; font-size: 3.5mm; }
+  .print-grid {
+    width: max-content;
+    border: solid #999;
+    border-width: 1px 0 0 1px;
+    font-size: calc(var(--square) * .7);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .print-row { display: flex; break-inside: avoid; }
+  #print .square { flex: none; width: var(--square); height: var(--square); border-color: #999; }
+  #print .small { font-size: .7em; }
+  #print .line { background: none; border: 0 solid #000; }
+  #print .under { bottom: -1px; height: 0; border-bottom-width: .6mm; }
+  #print .left { left: -1px; width: 0; border-left-width: .6mm; }
+  #print .right { right: -1px; width: 0; border-right-width: .6mm; }
+}
+
 /* Short names for the longest buttons when the bar would not fit on one line. */
 .narrow { display: none; }
-@media (max-width: 1149px) { h1 { position: absolute; clip-path: inset(50%); } }
-@media (max-width: 999px) {
+@media (max-width: 1219px) { h1 { position: absolute; clip-path: inset(50%); } }
+@media (max-width: 1099px) {
   .wide { display: none; }
   .narrow { display: inline; }
 }
 
 /* Keeps the bar on one line on a tablet in portrait. */
-@media (min-width: 740px) and (max-width: 860px) {
-  header { gap: 6px; font-size: 16px; }
-  header > button { padding: 4px 6px; }
+@media (min-width: 740px) and (max-width: 959px) {
+  header { gap: 4px; font-size: 15px; }
+  header > button { padding: 4px 5px; }
+  /* Bold pressed text is wider and wrapped the bar onto a second line on the sheet. */
+  header > button[aria-pressed="true"] { font-weight: inherit; }
   header > .choice { gap: 4px; }
   header > .choice button { min-width: 44px; }
 }

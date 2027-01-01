@@ -97,5 +97,8 @@ var StackyPaper = (function () {
       Math.max(0, box.bottom + marginY - view.bottom);
   }
 
-  return { draw: draw, setText: setText, addLine: addLine, clearLines: clearLines, reveal: reveal };
+  return {
+    createSquare: createSquare, draw: draw, setText: setText,
+    addLine: addLine, clearLines: clearLines, reveal: reveal
+  };
 })();

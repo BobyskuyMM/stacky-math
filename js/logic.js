@@ -14,13 +14,15 @@ var StackyLogic = (function () {
   'use strict';
 
   var MAX_DIGITS = 6;
+  var OPS = ['+', '-', '*', ':'];
+  var VIEWS = ['paper', 'own', 'table', 'sheet'];
 
   function digitsOf(n) {
     return String(n).split('').reverse().map(Number);
   }
 
   function createProblem(op, a, b) {
-    var valid = ['+', '-', '*', ':'].includes(op) && Number.isInteger(a) && Number.isInteger(b) &&
+    var valid = OPS.includes(op) && Number.isInteger(a) && Number.isInteger(b) &&
       a >= 0 && b >= 0 && !(op === '-' && a < b) && !(op === ':' && b === 0);
     if (!valid) throw new RangeError('Unsupported problem: ' + a + ' ' + op + ' ' + b);
     var problem = {
@@ -402,6 +404,11 @@ var StackyLogic = (function () {
     return best !== null && select(session, best);
   }
 
+  // A zero where no mark is needed is not a mistake.
+  function isMistake(cell, value) {
+    return Boolean(value) && value !== cell.expected && !(value === '0' && !cell.expected);
+  }
+
   // Marks wrong cells and moves the cursor to the first cell to fix.
   function check(session) {
     var problem = session.problem;
@@ -415,7 +422,7 @@ var StackyLogic = (function () {
       var value = session.values[key];
       if (!value) {
         if (!cell.optional) missing.push(key);
-      } else if (value !== cell.expected && !(value === '0' && !cell.expected)) {
+      } else if (isMistake(cell, value)) {
         wrong.push(key);
         session.wrong[key] = true;
       }
@@ -423,6 +430,102 @@ var StackyLogic = (function () {
     session.solved = !wrong.length && !missing.length;
     if (!session.solved) session.active = (wrong.length ? wrong : missing)[0];
     return { solved: session.solved, wrong: wrong, missing: missing };
+  }
+
+  // ---- Saving: the example with everything entered in it, and the level settings ----
+
+  // The same state always gives the same text, so texts can be compared to find changes.
+  function serialize(session, settings) {
+    var problem = session.problem;
+    var keys = Object.keys(problem.cells);
+    var values = {};
+    keys.forEach(function (key) { if (session.values[key]) values[key] = session.values[key]; });
+    return JSON.stringify({
+      op: problem.op, a: problem.a, b: problem.b, values: values,
+      wrong: keys.filter(function (key) { return session.wrong[key]; }),
+      erased: keys.filter(function (key) { return session.erased[key]; }),
+      active: session.active, solved: session.solved,
+      settings: {
+        digits: settings.digits, second: settings.second,
+        regroup: settings.regroup, remainder: settings.remainder
+      }
+    });
+  }
+
+  function objectOr(value) { return value && typeof value === 'object' ? value : {}; }
+
+  function parseObject(text) {
+    try { return objectOr(JSON.parse(text)); } catch (error) { return {}; }
+  }
+
+  function parseSettings(saved) {
+    function number(value, min, max, otherwise) {
+      return Number.isInteger(value) && value >= min && value <= max ? value : otherwise;
+    }
+    return {
+      op: OPS.includes(saved.op) ? saved.op : '+',
+      digits: number(saved.digits, 2, 5, 2),
+      second: number(saved.second, 1, 3, 1),
+      regroup: saved.regroup !== false,
+      remainder: saved.remainder === true
+    };
+  }
+
+  // Returns null if the saved example itself is unusable; single damaged digits are left out.
+  function parseSession(saved) {
+    if (!OPS.includes(saved.op) || !Number.isInteger(saved.a) || !Number.isInteger(saved.b)) return null;
+    var problem = ownProblem(saved.op, String(saved.a), String(saved.b)).problem;
+    if (!problem) return null;
+    var session = createSession(problem);
+    var values = objectOr(saved.values);
+    var wrong = Array.isArray(saved.wrong) ? saved.wrong : [];
+    var erased = Array.isArray(saved.erased) ? saved.erased : [];
+    Object.keys(problem.cells).forEach(function (key) {
+      var cell = problem.cells[key];
+      var value = values[key];
+      if (typeof value === 'string' && (cell.kind === 'borrow' ? /^1$/ : /^[0-9]$/).test(value)) {
+        session.values[key] = value;
+        if (wrong.includes(key) && isMistake(cell, value)) session.wrong[key] = true;
+      } else if (erased.includes(key)) {
+        session.erased[key] = true;
+      }
+    });
+    if (Object.keys(problem.cells).includes(saved.active)) session.active = saved.active;
+    if (saved.solved === true) {
+      var copy = Object.assign({}, session);
+      session.solved = check(copy).solved; // never trusted: a solved example cannot be edited
+    }
+    return session;
+  }
+
+  // Returns { session, settings }: session is null if there is no usable example, settings are
+  // always usable.
+  function parse(text) {
+    var saved = parseObject(text);
+    var session = parseSession(saved);
+    return {
+      session: session,
+      settings: parseSettings(Object.assign({}, objectOr(saved.settings), { op: session && session.problem.op }))
+    };
+  }
+
+  // What is open: { view, backTo, own }; `backTo` is the view under the multiplication table, `own`
+  // the numbers typed into the own-example form. Earlier versions saved only the name of the view.
+  function parseScreen(text) {
+    var saved = VIEWS.includes(text) ? { view: text } : parseObject(text);
+    var own = objectOr(saved.own);
+    var texts = Array.isArray(own.texts) ? own.texts : [];
+    return {
+      view: VIEWS.includes(saved.view) ? saved.view : 'paper',
+      backTo: VIEWS.includes(saved.backTo) && saved.backTo !== 'table' ? saved.backTo : 'paper',
+      own: {
+        op: OPS.includes(own.op) ? own.op : '+',
+        texts: [0, 1].map(function (i) {
+          return typeof texts[i] === 'string' && /^\d{1,6}$/.test(texts[i]) ? texts[i] : '';
+        }),
+        field: own.field === 1 ? 1 : 0
+      }
+    };
   }
 
   return {
@@ -437,7 +540,10 @@ var StackyLogic = (function () {
     backspace: backspace,
     select: select,
     move: move,
-    check: check
+    check: check,
+    serialize: serialize,
+    parse: parse,
+    parseScreen: parseScreen
   };
 })();
 

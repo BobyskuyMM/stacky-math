@@ -188,6 +188,21 @@ var StackySheet = (function () {
 
   function isEmpty(sheet) { return Object.keys(sheet.cells).length === 0; }
 
+  // The part of the sheet with something in it and one free square around: { x, y, cols, rows };
+  // null for an empty sheet.
+  function filledArea(sheet) {
+    if (isEmpty(sheet)) return null;
+    var places = Object.keys(sheet.cells).map(function (key) { return key.split(',').map(Number); });
+    function range(axis, size) {
+      var all = places.map(function (place) { return place[axis]; });
+      var from = clamp(Math.min.apply(null, all) - 1, size - 1);
+      return { from: from, count: clamp(Math.max.apply(null, all) + 1, size - 1) - from + 1 };
+    }
+    var columns = range(0, COLS);
+    var rows = range(1, ROWS);
+    return { x: columns.from, y: rows.from, cols: columns.count, rows: rows.count };
+  }
+
   // Can be undone like any other change.
   function clear(sheet) {
     if (isEmpty(sheet)) return;
@@ -357,6 +372,7 @@ var StackySheet = (function () {
     erase: erase,
     backspace: backspace,
     isEmpty: isEmpty,
+    filledArea: filledArea,
     clear: clear,
     undo: undo,
     createBook: createBook,

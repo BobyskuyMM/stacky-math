@@ -16,6 +16,7 @@
     <button type="button" id="open-own" data-t="own"></button>
     <button type="button" id="open-sheet"><span class="wide" data-t="sheet"></span><span class="narrow" data-t="sheetShort"></span></button>
     <button type="button" id="open-table" data-t="table" aria-keyshortcuts="T"></button>
+    <button type="button" id="print-work" data-t="print" data-t-label="printLabel"></button>
     <button type="button" id="open-level" data-t="level" aria-expanded="false" aria-controls="level"></button>
     <div class="choice" role="group" data-t-label="size">
       <button type="button" id="smaller" data-t-label="smaller">A−</button>
@@ -77,10 +78,14 @@
     <div id="sheet-pad" role="group" data-t-label="sheetPad" hidden></div>
   </main>
 
+  <!-- Filled by js/print.js; the only thing on paper, never on the screen. -->
+  <div id="print"></div>
+
   <script src="js/strings.js"></script>
   <script src="js/logic.js"></script>
   <script src="js/sheet.js"></script>
   <script src="js/paper.js"></script>
+  <script src="js/print.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

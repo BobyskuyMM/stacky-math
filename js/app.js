@@ -1,6 +1,6 @@
 // DOM layer: four views in the work area (the example, the own-example form, the multiplication
 // table, the blank sheets), the settings and the pads. Maps keys and taps to StackyLogic and
-// StackySheet calls.
+// StackySheet calls. Also saves and restores both, and fills the printed page.
 (function () {
   'use strict';
 
@@ -14,19 +14,23 @@
   var SCALES = [0.5, 0.6, 0.7, 0.85, 1, 1.2, 1.4, 1.7, 2];
   var SCALE_KEY = 'stacky-math.scale';
   var VIEW_KEY = 'stacky-math.view';
+  var EXAMPLE_KEY = 'stacky-math.example'; // the example with the entered digits, level settings
   var BOOK_KEY = 'stacky-math.book';
   var PAGE_KEY = 'stacky-math.page.'; // + page number
   var COLUMN_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00d7', ':': ':' };
   var LINE_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00b7', ':': ':' };
 
-  var settings = { op: '+', digits: 2, second: 1, regroup: true, remainder: false };
   var scale = loadScale();
   var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
   var backTo = 'paper'; // view to return to from the table
-  var session;
+  var knownExample = load(EXAMPLE_KEY); // what the storage is known to hold
+  var restored = L.parse(knownExample);
+  var settings = restored.settings;
+  var session = restored.session || L.createSession(L.generateProblem(settings));
   var status = '';
   var squares = {};     // "x,y" -> element of the example
-  var own = { op: '+', texts: ['', ''], field: 0 };
+  var screen = L.parseScreen(load(VIEW_KEY)); // what was open before the reload
+  var own = screen.own;
   var table = { row: 0, col: 0, squares: {} }; // 0, 0 = nothing chosen; 0 in one = whole line
 
   var book = S.parseBook(load(BOOK_KEY), loadPage, storedPages());
@@ -90,12 +94,14 @@
     $('open-sheet').setAttribute('aria-pressed', String(name === 'sheet'));
     $('open-own').setAttribute('aria-pressed', String(name === 'own'));
     $('open-table').setAttribute('aria-pressed', String(name === 'table'));
-    if (name === 'paper' || name === 'sheet') save(VIEW_KEY, name);
+    saveScreen();
     closeLevel();
     closeConfirm();
     drawView();
     focusView();
   }
+
+  function saveScreen() { save(VIEW_KEY, JSON.stringify({ view: view, backTo: backTo, own: own })); }
 
   function focusView() {
     $({ paper: 'grid', own: 'own', table: 'table-grid', sheet: 'sheet-grid' }[view])
@@ -159,11 +165,55 @@
       square.id = 'cell-' + key;
       square.classList.add('editable', cell.kind);
       square.addEventListener('click', function () {
-        if (session.solved) return;
+        if (session.solved || tookOver()) return;
         L.select(session, key);
         render();
       });
     });
+  }
+
+  // ---- Saving the example ----
+  // Every change is saved at once. All windows share one example: before anything changes here,
+  // newer work of another window is taken over, so an old window cannot write over it.
+
+  function isExampleStale() {
+    var text = load(EXAMPLE_KEY);
+    return text !== null && text !== knownExample;
+  }
+
+  // Returns false if what is on the screen is not in the storage.
+  function saveExample() {
+    var text = L.serialize(session, settings);
+    if (text === knownExample) return true;
+    if (isExampleStale() || !save(EXAMPLE_KEY, text)) return false;
+    knownExample = text;
+    return true;
+  }
+
+  function refreshExample() {
+    if (!isExampleStale()) return;
+    knownExample = load(EXAMPLE_KEY);
+    var saved = L.parse(knownExample);
+    if (!saved.session) return; // damaged: keep the example that is here
+    session = saved.session;
+    settings = saved.settings;
+    status = checkStatus();
+    updateSettings();
+    if (view === 'paper') drawView();
+  }
+
+  // For the start of every action on the example. True: there was newer work, look at it first;
+  // the key was meant for what was on the screen before.
+  function tookOver() {
+    if (!isExampleStale()) return false;
+    refreshExample();
+    if (view === 'own') {
+      renderOwn(T.otherWindow);
+    } else {
+      if (view !== 'paper') show('paper');
+      render(T.otherWindow);
+    }
+    return true;
   }
 
   function hint() {
@@ -204,7 +254,8 @@
     });
     $('grid').classList.toggle('solved', session.solved);
     $('grid').setAttribute('aria-activedescendant', 'cell-' + session.active);
-    setMessage(hint(), status);
+    var lost = !saveExample() && Object.keys(session.values).length > 0;
+    setMessage(hint(), status || (lost ? T.notSaved : ''));
     setPad(session.solved ? T.next : T.check, true, problem.op === '-');
     P.reveal($('paper'), squares[active.x + ',' + active.y]);
   }
@@ -216,31 +267,38 @@
   }
 
   function startGenerated() {
-    var previous = session && equation(session.problem);
+    if (tookOver()) return;
+    var previous = equation(session.problem);
     var problem;
     do { problem = L.generateProblem(settings); } while (equation(problem) === previous);
     start(problem);
   }
 
   function typeInput(input) {
-    if (session.solved) return;
+    if (session.solved || tookOver()) return;
     var accepted = L.type(session, input);
     var inBorrowCell = session.problem.cells[session.active].kind === 'borrow';
     render(!accepted && inBorrowCell ? T.borrowOnlyDot : '');
   }
 
   function eraseWith(erase) {
-    if (session.solved) return;
+    if (session.solved || tookOver()) return;
     erase(session);
     render();
   }
 
   function checkOrNext() {
     if (session.solved) return startGenerated();
-    var result = L.check(session);
-    if (result.solved) render(fill(T.solved, { equation: equation(session.problem, true) }));
-    else if (result.wrong.length) render(result.wrong.length === 1 ? T.wrongOne : T.wrongMany);
-    else render(T.missing);
+    if (tookOver()) return;
+    L.check(session);
+    render(checkStatus() || T.missing);
+  }
+
+  // What the last check has found, also after a reload.
+  function checkStatus() {
+    if (session.solved) return fill(T.solved, { equation: equation(session.problem, true) });
+    var wrong = Object.keys(session.wrong).length;
+    return wrong ? (wrong === 1 ? T.wrongOne : T.wrongMany) : '';
   }
 
   // ---- Own example ----
@@ -262,6 +320,7 @@
     $('own-op').querySelectorAll('button').forEach(function (button) {
       button.setAttribute('aria-pressed', String(button.dataset.op === own.op));
     });
+    saveScreen();
     setMessage(T.ownHint, error);
     setPad(T.show, true, false);
   }
@@ -293,6 +352,7 @@
     if (own.field === 0 && own.texts[0] && !own.texts[1]) return selectOwn(1);
     var result = L.ownProblem(own.op, own.texts[0], own.texts[1]);
     if (result.error) return renderOwn(T.ownErrors[result.error]);
+    if (tookOver()) return;
     settings.op = own.op; // "Next" continues with the same operation
     updateSettings();
     start(result.problem);
@@ -533,6 +593,81 @@
     ask(fill(T.confirmClose, { number: S.currentPage(book).number }), closePage);
   }
 
+  // ---- Printing ----
+  // Prints the work as it was written. What the check has found, hints and colours stay on the
+  // screen: on paper the teacher marks it.
+
+  function exampleToPrint() {
+    var problem = session.problem;
+    var cells = {};
+    function at(x, y) {
+      var key = x + ',' + y;
+      return cells[key] || (cells[key] = { lines: [] });
+    }
+    problem.givens.forEach(function (given) {
+      at(given.x, given.y).text = COLUMN_SIGNS[given.text] || given.text;
+    });
+    problem.lines.forEach(function (line) {
+      for (var x = line.from; x <= line.to; x++) at(x, line.y).lines.push('under');
+    });
+    for (var y = 0; problem.bar && y <= problem.bar.to; y++) {
+      if (y >= problem.bar.from) at(problem.bar.x, y).lines.push('right');
+    }
+    Object.keys(session.values).forEach(function (key) {
+      var cell = problem.cells[key];
+      var square = at(cell.x, cell.y);
+      square.text = cell.kind === 'borrow' ? S.DOT : session.values[key];
+      square.small = cell.kind === 'borrow' || cell.kind === 'carry';
+    });
+    return {
+      cols: problem.cols, rows: problem.rows, maxSquare: 10,
+      cellAt: function (x, y) { return cells[x + ',' + y] || null; }
+    };
+  }
+
+  function sheetToPrint() {
+    var sheet = S.currentSheet(book);
+    var area = S.filledArea(sheet);
+    return area && {
+      cols: area.cols, rows: area.rows, maxSquare: 8,
+      cellAt: function (x, y) {
+        var cell = sheet.cells[(area.x + x) + ',' + (area.y + y)];
+        return cell ? {
+          text: cell.text, small: cell.small,
+          lines: ['under', 'left'].filter(function (side) { return cell[side]; })
+        } : null;
+      }
+    };
+  }
+
+  // The form and the multiplication table are not work: then the work behind them is printed.
+  function printsSheet() { return (view === 'table' ? backTo : view) === 'sheet'; }
+
+  function preparePrint() {
+    StackyPrint.build($('print'), printsSheet() ? sheetToPrint() : exampleToPrint(), {
+      name: T.printName, date: T.printDate, empty: T.printEmpty,
+      page: function (page, pages) { return fill(T.printPage, { page: page, pages: pages }); }
+    });
+  }
+
+  function printWork() {
+    closeLevel();
+    closeConfirm();
+    focusView(); // or Enter would print again
+    if (printsSheet() && S.isEmpty(S.currentSheet(book))) return setMessage('', T.printEmpty);
+    preparePrint();
+    window.print();
+  }
+
+  function buildPrint() {
+    onTap('print-work', printWork);
+    // Ctrl+P, Cmd+P and the browser menu. The second way is for browsers that skip the event.
+    window.addEventListener('beforeprint', preparePrint);
+    window.matchMedia('print').addEventListener('change', function (event) {
+      if (event.matches) preparePrint();
+    });
+  }
+
   // ---- Size ----
 
   function loadScale() {
@@ -579,7 +714,7 @@
     paper: {
       digit: typeInput,
       arrow: function (direction) {
-        if (session.solved) return;
+        if (session.solved || tookOver()) return;
         L.move(session, direction);
         render();
       },
@@ -768,10 +903,13 @@
     });
     keepFocus('tabs');
     window.addEventListener('storage', function (event) {
+      if (event.key === EXAMPLE_KEY) refreshExample();
       if (event.key === BOOK_KEY || (event.key && event.key.startsWith(PAGE_KEY))) refreshFromStorage();
     });
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && isStale()) refreshFromStorage();
+      if (document.hidden) return;
+      refreshExample();
+      if (isStale()) refreshFromStorage();
     });
   }
 
@@ -882,16 +1020,19 @@
   buildOwn();
   buildSheet();
   buildSettings();
-  var lastView = load(VIEW_KEY);
-  startGenerated();
-  if (lastView === 'sheet') show('sheet'); // after a reload the child finds the sheet as it was
+  buildPrint();
+  // After a reload the child finds everything as it was.
+  saveExample(); // a new example, if there was none
+  status = checkStatus();
+  view = screen.backTo; // for the multiplication table
+  show(screen.view);
 
   // Rotation, window resize, browser zoom: same view and same digits, new paper. Scrollbars do
   // not change the outer size, so drawing cannot trigger itself again.
   var drawnSize = '';
   new ResizeObserver(function () {
     var size = $('work').offsetWidth + 'x' + $('work').offsetHeight;
-    if (size === drawnSize) return;
+    if (size === drawnSize || !$('work').offsetWidth) return; // no size while printing
     drawnSize = size;
     if (view !== 'own') drawView();
   }).observe($('work'));

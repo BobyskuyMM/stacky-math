@@ -397,3 +397,94 @@ test('fixing the last mistake leaves the cursor where it is', () => {
   assert.equal(session.active, 'r0');
   assert.equal(L.check(session).solved, true);
 });
+
+// ---- Saving ----
+
+const SETTINGS = { op: '-', digits: 3, second: 2, regroup: false, remainder: true };
+
+function assertRestored(session) {
+  const text = L.serialize(session, SETTINGS);
+  const copy = L.parse(text);
+  for (const name of ['values', 'wrong', 'erased', 'active', 'solved']) {
+    assert.deepEqual(copy.session[name], session[name], name);
+  }
+  assert.deepEqual(copy.session.problem, session.problem);
+  assert.equal(L.serialize(copy.session, copy.settings), text, 'same state, same text');
+  return copy.session;
+}
+
+test('a saved example comes back in every state', () => {
+  const s = L.createSession(L.createProblem('-', 52, 17));
+  assertRestored(s);
+  typeAll(s, '4.');
+  L.move(s, 'up');
+  assertRestored(s);
+  L.select(s, 'r1');
+  typeAll(s, '3');
+  L.check(s);
+  assert.deepEqual(Object.keys(s.wrong), ['r0']);
+  assertRestored(s);
+  L.erase(s);
+  assert.deepEqual(s.erased, { r0: true });
+  const copy = assertRestored(s);
+  typeAll(copy, '5');
+  assert.ok(L.check(copy).solved);
+  const solved = assertRestored(copy);
+  assert.equal(L.type(solved, '1'), false);
+});
+
+test('every operation comes back while it is being solved', () => {
+  for (const [op, a, b] of [['+', 478, 356], ['*', 407, 230], [':', 738, 6], ['*', 999999, 999999]]) {
+    let s = L.createSession(L.createProblem(op, a, b));
+    for (const key of s.problem.steps) {
+      assert.equal(s.active, key);
+      typeAll(s, [s.problem.cells[key].expected]);
+      s = assertRestored(s);
+    }
+    assert.ok(L.check(s).solved);
+  }
+});
+
+test('level settings come back, damaged ones are replaced one by one', () => {
+  const s = L.createSession(L.createProblem('-', 52, 17));
+  assert.deepEqual(L.parse(L.serialize(s, SETTINGS)).settings, SETTINGS);
+  const settings = (value) => L.parse(JSON.stringify({ settings: value })).settings;
+  const standard = { op: '+', digits: 2, second: 1, regroup: true, remainder: false };
+  assert.deepEqual(settings(undefined), standard);
+  assert.deepEqual(settings({ digits: 99, second: '2', regroup: 0, remainder: 1 }), standard);
+  assert.deepEqual(settings({ digits: 4, second: 0 }), { ...standard, digits: 4 });
+});
+
+test('a damaged or foreign saved example is not used', () => {
+  const broken = [null, undefined, '', '{', 'null', '5', '[]', '"x"', '{"op":"+"}', '{"op":"^","a":1,"b":2}',
+    '{"op":"+","a":"1","b":2}', '{"op":"+","a":-1,"b":2}', '{"op":"+","a":1.5,"b":2}', '{"op":"-","a":1,"b":2}',
+    '{"op":":","a":1,"b":0}', '{"op":"*","a":1e9,"b":2}', '{"op":"+","a":1e300,"b":2}', '{"op":["+"],"a":1,"b":2}'];
+  for (const text of broken) {
+    const { session, settings } = L.parse(text);
+    assert.equal(session, null, String(text));
+    assert.ok(L.generateProblem(settings));
+  }
+});
+
+test('damaged parts of a saved example are left out', () => {
+  const load = (changes) => L.parse(JSON.stringify({ op: '-', a: 52, b: 17, ...changes })).session;
+  const s = load({
+    values: { r0: '4', r1: 3, m1: '7', evil: '1', constructor: '1' },
+    wrong: ['r0', 'r1', 'evil', 5], erased: ['r0', 'm1'], active: 'constructor', solved: true,
+  });
+  assert.deepEqual([s.values, s.wrong, s.erased], [{ r0: '4' }, { r0: true }, { m1: true }]);
+  assert.deepEqual([s.active, s.solved], ['r0', false]);
+  assert.deepEqual(load({ values: { r0: '5' }, wrong: ['r0'] }).wrong, {}, 'a right digit is not marked');
+  for (const bad of [null, 5, 'x', []]) assert.ok(load({ values: bad, wrong: bad, erased: bad, settings: bad }));
+});
+
+test('the open view comes back, also from the old format', () => {
+  const screen = (value) => L.parseScreen(JSON.stringify(value));
+  const own = { op: ':', texts: ['738', ''], field: 1 };
+  assert.deepEqual(screen({ view: 'table', backTo: 'sheet', own }), { view: 'table', backTo: 'sheet', own });
+  assert.equal(L.parseScreen('sheet').view, 'sheet');
+  const standard = { view: 'paper', backTo: 'paper', own: { op: '+', texts: ['', ''], field: 0 } };
+  for (const text of [null, '', 'x', '{', '[]', '{"view":"x","backTo":"table","own":{"texts":["1234567",5],"op":1}}']) {
+    assert.deepEqual(L.parseScreen(text), standard);
+  }
+});
