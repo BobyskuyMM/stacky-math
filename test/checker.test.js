@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const S = require('../js/sheet.js');
 const C = require('../js/checker.js');
+const L = require('../js/logic.js');
 
 // A page from a drawing, one character per square, from column 5 and row 2. '-' and '*' are the minus
 // and the multiplication sign, 'a'..'i' small digits 1..9, '.' a dot. ',' and '|' take no square: the
@@ -143,7 +144,7 @@ test('a multiplication without the line above the sum', () => {
   assert.equal(verdict('  123', '* 456', '  ___', '  738', ' 615', '492', '56088'), 'right');
   assert.equal(verdict('  205', '* 104', '  ___', '  820', '205', '21320'), 'right');
   assert.equal(verdict('  2,4', '* 1,5', '  ___', '  120', '  24', '  3,60'), 'right');
-  assert.equal(verdict('   88', '*  61', '   __', '  528', ' 5368'), 'right', 'a product is left out');
+  assert.equal(verdict('   88', '*  61', '   __', '  528', ' 5368'), 'none', 'a product is left out');
   assert.deepEqual(marks('  12', '* 12', '  __', '  24', ' 12', ' 145'), ['8,6']);
   assert.deepEqual(marks('  12', '* 12', '  __', '  25', ' 12', ' 144'), ['8,4']);
   assert.equal(verdict('  12', '* 12', '  __', '  24', ' 12', ' 144', '  35', '  __', '  35'), 'none');
@@ -363,9 +364,145 @@ test('work with a row out of place or a partial product left out is not called w
 });
 
 test('a division with a product that does not fit is not called right', () => {
-  assert.equal(verdict(' 15|5', '-10|3', ' __', '  0'), 'none');
+  assert.equal(verdict(' 15|5', '-10|3', ' __', '  0'), 'wrong');
+  assert.deepEqual(marks(' 15|5', '-10|3', ' __', '  0'), ['7,3']);
+  assert.equal(verdict(' 15|5', '-10|3', ' __', '  5'), 'none');
 });
 
 test('steps of a division without its bar are not called wrong', () => {
   assert.equal(C.check(draw(' 738  6', '-6    123', ' _', ' 13', '-12', ' __', '  18', ' -18', '  __', '   0')).mistakes, 0);
+});
+
+// ---- Wrong work is never called right ----
+
+// An example written as the program itself lays it out: [{ x, y, ...what to write }] in writing order.
+// Small carry marks are left out. Nothing is written for a 0 that is not needed.
+function written(op, a, b, places) {
+  const problem = L.createProblem(op, a, b, places);
+  const { bar, cells } = problem;
+  const list = [];
+  const put = (x, y, what) => list.push({ x: x + 6, y: y + 4, ...what });
+  const comma = (x, y) => (problem.commas.some((c) => c.x === x && c.y === y && !c.with) ? { comma: true } : {});
+  const sign = (text) => text.replace('-', '\u2212').replace('*', '\u00d7');
+  for (const { x, y, text } of problem.givens) {
+    if (bar && bar.from === 1 && y === 0) continue; // the same division before the commas were moved
+    put(x, y, { text: sign(text), ...comma(x, y) });
+  }
+  if (bar) for (let y = bar.from; y <= bar.to; y++) put(bar.x + 1, y, { left: true });
+  for (const { y, from, to } of problem.lines) {
+    for (let x = from; x <= to; x++) if (!bar || from <= bar.x) put(x, y, { under: true });
+  }
+  for (const key of problem.steps) {
+    const { x, y, kind, expected } = cells[key];
+    if (!expected || /carry|borrow|appended/.test(kind)) continue;
+    put(x, y, { text: expected, ...comma(x, y), ...(problem.comma && problem.comma.after === key && { comma: true }) });
+  }
+  return list;
+}
+function pageOf(list) {
+  const cells = {};
+  for (const { x, y, ...what } of list) cells[`${x},${y}`] = { ...cells[`${x},${y}`], ...what };
+  return cells;
+}
+// The same work with one row moved, an empty row or a line with a hole.
+function crooked(list, bar) {
+  const y = list[random(list.length)].y;
+  const by = random(2) ? 1 : -1;
+  const kind = random(3);
+  if (kind === 0 && !(bar && y <= 5)) return list.map((one) => (one.y === y && !one.under ? { ...one, x: one.x + by } : one));
+  if (kind === 1) return list.map((one) => (one.y > y ? { ...one, y: one.y + 1 } : one));
+  const hole = list.filter((one) => one.under)[random(list.filter((one) => one.under).length)];
+  return list.filter((one) => one !== hole);
+}
+
+const withZeros = (n) => (random(3) ? n : Number([...String(n)].map((c, i) => (i && random(2) ? '0' : c)).join('')));
+const some = (digits) => withZeros(int(1 + random(digits)));
+const EXAMPLES = {
+  sums: () => ['+', decimal(some(5), random(3)), decimal(some(5), random(3))],
+  differences: () => { const [a, scale] = [some(5) + 1, random(3)]; return ['-', decimal(a, scale), decimal(1 + random(a), scale)]; },
+  'products by one digit': () => ['*', decimal(some(4), random(3)), String(2 + random(8))],
+  'products of several digits': () => ['*', decimal(some(4), random(3)), decimal(withZeros(int(2 + random(2))), random(2))],
+  quotients: () => { const by = 2 + random(random(2) ? 8 : 60); return [':', String(by * some(4)), String(by)]; },
+  'decimal quotients': () => { const by = 2 + random(8); return [':', decimal(by * some(3), 1 + random(2)), decimal(by, random(2)), 4]; },
+  'quotients with a remainder': () => [':', String(some(4)), String(2 + random(20))],
+};
+
+for (const [name, make] of Object.entries(EXAMPLES)) {
+  test(`one wrong digit anywhere is never called right, right work never wrong: ${name}`, () => {
+    for (let i = 0; i < 25; i++) {
+      const example = make();
+      const what = example.join(' ');
+      const right = written(...example);
+      for (let n = 1; n <= right.length; n++) never(pageOf(right.slice(0, n)), what);
+      const moved = crooked(right, example[0] === ':');
+      for (let n = 1; n <= moved.length; n++) never(pageOf(moved.slice(0, n)), `crooked ${what}`);
+      for (const [cells, all] of [[pageOf(right), true], [pageOf(moved), false]]) {
+        for (const key of Object.keys(cells).filter((one) => /\d/.test(cells[one].text))) {
+          for (let digit = all ? 0 : random(10); digit < 10; digit += all ? 1 : 10) {
+            if (String(digit) === cells[key].text) continue;
+            const result = C.check({ ...cells, [key]: { ...cells[key], text: String(digit) } });
+            assert.ok(!result.checked || result.mistakes, `${what}: ${digit} in ${key} is called right`);
+          }
+        }
+      }
+    }
+  });
+}
+
+test('a partial product with a wrong digit is not called right', () => {
+  assert.deepEqual(marks('  505', '*  25', '  ___', ' 0525', '1010', '_____', '12625'), ['6,4']);
+  assert.equal(verdict('  505', '*  25', '  ___', ' 2525', '1010', '_____', '12625'), 'right');
+  assert.equal(verdict('  100', '*  25', '  ___', '  200', ' 200', '_____', ' 2500'), 'none', 'the same product twice');
+  assert.equal(verdict('  350', '*  04', '  ___', ' 1400', '1750', '_____', '18900'), 'none');
+});
+
+test('a division is right only with all its steps right', () => {
+  assert.deepEqual(marks(' 738|6', '-6  |123', ' _', ' 13', '-12', ' __', '  18', ' -12', '  __', '   0'), ['8,7']);
+  assert.deepEqual(marks(' 738|6', '-6  |123', ' _', ' 03', '-12', ' __', '  18', ' -18', '  __', '   0'), ['6,4']);
+  assert.equal(verdict(' 738|6', '-6  |123', ' _', ' 13'), 'none', 'the work is not finished');
+  assert.equal(verdict(' 51|82', '- 0|0', '  _', ' 51'), 'none', 'never wrong');
+  assert.equal(verdict(' 1,12|7', '- 7 |0,16', '  _', '  42', ' -42', '  __', '   0'), 'right');
+  const under = C.check(draw(' 15|5', '-15|3', ' __', '  0', '123'));
+  assert.deepEqual([under.checked, under.mistakes, under.rest], [1, 0, true]);
+});
+
+test('a difference without the next digit beside it is not called wrong', () => {
+  assert.equal(verdict(' 124|2', '-12 |62', ' __', '  0', '  -4', '   _', '   0'), 'none');
+  for (const by of [2, 4, 8]) {
+    for (let n = by * 11; n < 3000; n += by) {
+      const digits = [...String(n)];
+      const rows = [` ${n}|${by}`];
+      let left = 0;
+      digits.forEach((digit, i) => {
+        const minuend = left * 10 + Number(digit);
+        left = minuend % by;
+        if (minuend < by) return;
+        const product = String(minuend - left);
+        rows.push(`-${product}`.padStart(i + 2), '_'.repeat(product.length).padStart(i + 2), String(left).padStart(i + 2));
+      });
+      rows[1] = `${rows[1].padEnd(digits.length + 1)}|${n / by}`;
+      assert.equal(C.check(draw(...rows)).mistakes, 0, rows.join('\n'));
+    }
+  }
+});
+
+test('a right answer with a partial product left out is not checked', () => {
+  const all = ['  738', ' 615', '492'];
+  const product = (...rows) => verdict('  123', '* 456', '  ___', ...rows, '_____', '56088');
+  assert.equal(product(...all), 'right');
+  for (const row of all) assert.equal(product(...all.filter((one) => one !== row)), 'none', row);
+  assert.equal(verdict('  123', '* 406', '  ___', '  738', '492', '_____', '49938'), 'right', 'zeros left out');
+  assert.equal(verdict('  123', '* 406', '  ___', '  738', ' 000', '492', '_____', '49938'), 'right', 'zeros written');
+});
+
+test('carry digits written large must be the right ones', () => {
+  assert.equal(verdict(' 10 ', ' 331', '+475', '____', ' 806'), 'right');
+  assert.equal(verdict(' 10 ', ' 321', '+475', '____', ' 806'), 'none');
+  assert.equal(verdict(' 11 ', ' 331', '+475', '____', ' 806'), 'none');
+});
+
+test('the sum of a long product may be written in any order, also apart from its factors', () => {
+  assert.equal(C.check(draw('  350', '*  54', '  ___', ' 1400', '1750', '_____', '   90')).mistakes, 0);
+  assert.equal(verdict('  350', '*  54', '  ___', '  140', ' 175', '_____', '  90'), 'none');
+  assert.equal(C.check(draw('   0,8', '* 0,58', '  ___', '', '   64', '+ 40', ' ____', ' 0464')).mistakes, 0);
 });

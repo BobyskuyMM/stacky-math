@@ -3,7 +3,9 @@
 //
 // The rule that decides every doubtful case: right work is never called wrong. A record is wrong only
 // if it is recognised completely and no reading of it is right; anything unfinished, misplaced or
-// unusual counts as "not checked". Small digits and dots are ignored.
+// unusual counts as "not checked". And wrong work is never called right: a record is right only if every
+// number in it, also every partial product and every step of a division, is exactly what belongs there.
+// Small digits and dots are ignored.
 // Numbers are fractions of whole BigInt numbers { n, d }, so nothing is rounded.
 var StackyChecker = (function (Sheet) {
   'use strict';
@@ -96,7 +98,9 @@ var StackyChecker = (function (Sheet) {
     var full = right.rest.padEnd(scale, '0');
     var all = withoutZeros(right.whole + full);
     var written = withoutZeros(number.whole + number.rest);
-    var readings = [all, withoutZeros(right.whole + right.rest), all.replace(/0+$/, '')];
+    var readings = [all, withoutZeros(right.whole + right.rest)];
+    // The zeros at the end may be written last.
+    for (var cut = all; /.0$/.test(cut);) readings.push(cut = cut.slice(0, -1));
     if (!number.hasComma) {
       // Still being written, from either side, or the comma is missing.
       if (readings.some(function (text) {
@@ -175,9 +179,9 @@ var StackyChecker = (function (Sheet) {
   }
 
   function checkColumns(page) {
-    var done = {}; // lines under partial products, already checked with the multiplication
+    var done = []; // lines under partial products, already checked with the multiplication: { y, from, to }
     findLines(page).forEach(function (line) {
-      if (done[line.y + ',' + line.from]) return;
+      if (done.some(function (one) { return one.y === line.y && line.from <= one.to && line.to >= one.from; })) return;
       var column = Sheet.columnAt(page.cells, line.y, line.from, line.to);
       if (column.rows.length < 2 || column.division || isTaken(page, column.rows)) return;
       var numbers = column.rows.map(function (row) { return readRow(page, row); });
@@ -244,6 +248,23 @@ var StackyChecker = (function (Sheet) {
   // Can the top row be carry digits written large? They never stand above the last digit.
   function isCarries(row, number, next) { return !row.sign && !number.hasComma && row.to < next.to; }
 
+  // Are these the digits carried in a + b, each above the column it is added to? In subtraction only 1 is
+  // possible, and its place is not checked.
+  function areCarries(carries, a, b, sign) {
+    if (sign !== '+') return /^1+$/.test(carries.whole);
+    function digitAt(number, x) {
+      var place = number.places.find(function (one) { return one.x === x; });
+      return place ? Number(place.digit) : 0;
+    }
+    var carried = 0;
+    var expected = {};
+    for (var x = Math.max(a.to, b.to); x >= Math.min(a.from, b.from, carries.from); x--) {
+      expected[x] = carried;
+      carried = digitAt(a, x) + digitAt(b, x) + carried > 9 ? 1 : 0;
+    }
+    return carries.places.every(function (place) { return Number(place.digit) === expected[place.x]; });
+  }
+
   // All ways to read the numbers above the line: the top one may be carry digits written large, or the
   // number of the exercise.
   function sumReadings(column, numbers) {
@@ -276,21 +297,43 @@ var StackyChecker = (function (Sheet) {
     var keys = columnKeys(page, column, [answer]);
     var states = results.map(function (result) { return result.state; });
     if (states.includes('right')) {
-      // Right only without the top number: perhaps it was forgotten.
-      var carries = numbers.length === 3 && isCarries(column.rows[0], numbers[0], column.rows[1]) &&
-        /^[12]+$/.test(numbers[0].whole);
-      if (results[0].state === 'right' && !readings.unsure || carries) addRecord(page, keys, [], []);
+      // Right only without the top number: perhaps it was forgotten. And what looks like carry digits must
+      // be the right ones, even if the sum comes out with them as a number.
+      var maybeCarries = numbers.length === 3 && isCarries(column.rows[0], numbers[0], column.rows[1]) &&
+        /^[012]+$/.test(numbers[0].whole);
+      if (maybeCarries ? states[states.length - 1] === 'right' && areCarries(numbers[0], numbers[1], numbers[2], column.sign)
+        : results[0].state === 'right' && !readings.unsure) addRecord(page, keys, [], []);
       return;
     }
-    if (states.includes('unfinished') || readings.unsure || !isAligned(numbers.concat(answer.number))) return;
+    if (states.includes('unfinished') || readings.unsure || !isAligned(numbers, answer.number)) return;
+    if (isProductAbove(page, column, answer.number)) return;
     addResult(page, keys, results);
   }
 
   // Whole numbers that do not end in one column: perhaps partial products, or steps of a division without
   // its bar, so it is not clear what was meant.
-  function isAligned(numbers) {
+  function isAligned(numbers, answer) {
     return numbers.some(function (number) { return number.hasComma; }) ||
-      numbers.every(function (number) { return number.to === numbers[0].to; });
+      numbers.every(function (number) { return number.to === answer.to; });
+  }
+
+  // Is this the product of the factors higher up, or a part of it still being written? Then the numbers
+  // above the line are partial products, apart from their factors because of an empty row or a missing line.
+  function isProductAbove(page, column, number) {
+    for (var y = column.rows[0].y - 1; y > 0; y--) {
+      var second = Sheet.numberInRow(page.cells, y, column.from, column.to);
+      if (!second || second.sign !== TIMES) continue;
+      var first = Sheet.numberInRow(page.cells, y - 1, column.from, column.to) ||
+        (y > 1 && Sheet.numberInRow(page.cells, y - 2, column.from, column.to));
+      var a = first && readRow(page, first);
+      var b = readRow(page, second);
+      if (!a || !b) return false;
+      var product = String(BigInt(a.whole + a.rest) * BigInt(b.whole + b.rest));
+      var written = withoutZeros(number.whole + number.rest);
+      return product.startsWith(written) || product.endsWith(number.whole + number.rest) ||
+        withoutEnd(product).endsWith(withoutEnd(written)) || core(number) === BigInt(withoutEnd(product) || '0');
+    }
+    return false;
   }
 
   // Marks what is wrong in every reading, or else what is wrong in the first one.
@@ -320,9 +363,15 @@ var StackyChecker = (function (Sheet) {
     var value = calculate(TIMES, a.value, b.value);
     var scale = a.rest.length + b.rest.length;
     var direct = compare(answer.number, value, scale);
-    if (direct.state === 'right') return addRecord(page, columnKeys(page, column, [answer]), [], []);
-
     var second = linePartials(page, column, answer);
+    if (second) done.push(second.line);
+    if (direct.state === 'right') {
+      // More numbers under it: then it is a partial product that only looks like the answer.
+      var under = b.places.length > 1 && Sheet.numberInRow(page.cells, answer.y + 1, column.from - 1, column.to);
+      if (second || (under && under.plain && (!under.sign || under.sign === '+') && !isTaken(page, [under]))) return;
+      return addRecord(page, columnKeys(page, column, [answer]), [], []);
+    }
+
     if (BigInt(b.whole + b.rest) <= 9n && !second) {
       if (direct.state === 'wrong') addRecord(page, columnKeys(page, column, [answer]), direct.wrong, commasOf(direct));
       return;
@@ -351,7 +400,8 @@ var StackyChecker = (function (Sheet) {
     if (result.state !== 'right') {
       // The line above the sum may be missing, then the sum stands among the partial products.
       var sums = partials.map(function (partial) { return compare(partial, value, scale); });
-      var at = sums.findIndex(function (sum, i) { return sum.state === 'right' && (!final || marks[i].length); });
+      // The last one: a partial product may look like the sum, as in 111 × 1,0.
+      var at = sums.map(function (sum, i) { return sum.state === 'right' && (!final || marks[i].length > 0); }).lastIndexOf(true);
       if (at > 0 && final) return; // and it is not clear what stands under the line
       var last = partials.length - 1;
       if (at < 0 && !final && marks[last].length &&
@@ -363,15 +413,29 @@ var StackyChecker = (function (Sheet) {
         wrong = marks.slice(0, at).reduce(function (all, keys) { return all.concat(keys); }, []);
       }
     }
-    if (second) done[second.line] = true;
     if (result.state === 'right') {
       // A strange partial product in a sum that is right was perhaps meant so.
-      if (wrong.length && addsUp(partials, a, b, column.to)) return;
+      if (wrong.length ? addsUp(partials, a, b, column.to) : !areProducts(partials, a, b)) return;
       return addRecord(page, keys, unique(wrong), []);
     }
     if (result.state === 'wrong') wrong = wrong.concat(result.wrong);
     if (!wrong.length && result.state !== 'wrong') return;
     addRecord(page, keys, unique(wrong), commasOf(result));
+  }
+
+  // Is every row a whole product of one number by another digit of the other, zeros at the end aside? Their
+  // places and order do not matter. Only products with 0 may be left out.
+  function areProducts(partials, a, b) {
+    return [[a, b], [b, a]].some(function (pair) {
+      var left = (pair[1].whole + pair[1].rest).split('').map(function (digit) {
+        return withoutEnd(String(core(pair[0]) * BigInt(digit)));
+      });
+      return partials.every(function (partial) {
+        var at = left.indexOf(withoutEnd(String(core(partial))));
+        if (at >= 0) left.splice(at, 1);
+        return at >= 0;
+      }) && !left.some(Boolean);
+    });
   }
 
   // Do the partial products, each at its place, give the product of the digits?
@@ -385,7 +449,7 @@ var StackyChecker = (function (Sheet) {
   function commasOf(result) { return result.comma ? [result.comma] : []; }
 
   // The second line of a multiplication, with the partial products above it and the sum below:
-  // { rows, line, answer } or null. The products stand like stairs, in any order.
+  // { rows, line: { y, from, to }, answer } or null. The products stand like stairs, in any order.
   function linePartials(page, column, answer) {
     var rows = [];
     var from = column.from;
@@ -402,7 +466,8 @@ var StackyChecker = (function (Sheet) {
       while ((page.cells[line - 1 + ',' + y] || {}).under) line--;
       var sum = Sheet.numberInRow(page.cells, y + 1, from, column.to);
       if (sum && sum.plain && !isTaken(page, [sum])) sum.number = readRow(page, sum);
-      return { rows: rows, line: y + ',' + line, answer: sum && sum.number ? sum : null };
+      // The line may have holes, so it counts as one over the whole width.
+      return { rows: rows, line: { y: y, from: Math.min(line, from), to: column.to }, answer: sum && sum.number ? sum : null };
     }
     return null;
   }
@@ -419,8 +484,14 @@ var StackyChecker = (function (Sheet) {
       });
     });
     var short = withoutEnd(written);
+    var digitsWritten = partial.whole + partial.rest;
+    // Written from the right, perhaps with zeros in the empty places. A zero in front is a digit like any
+    // other here: "0525" is not the end of 2525.
+    var zeros = '0'.repeat(Math.max(a.places.length, b.places.length));
     if (products.some(function (product) {
-      return withoutEnd(product) === short || product.startsWith(written) || product.endsWith(written);
+      if (withoutEnd(product) === short || product.startsWith(written)) return true;
+      for (var i = 0; i <= zeros.length; i++) if ((product + zeros.slice(i)).endsWith(digitsWritten)) return true;
+      return false;
     })) return [];
     // Compared with the product that belongs at this place, if the multiplier has a digit there.
     var digits = b.places.map(function (place) { return place.digit; }).reverse();
@@ -467,10 +538,12 @@ var StackyChecker = (function (Sheet) {
     var work = [];
     // Nothing that stands under the dividend may be read as a column of its own.
     for (var y = bar.y + 1, near = beside; near && y < Sheet.ROWS; y++) {
-      var most = y === bar.y + 1 ? bar.x - 1 : WIDE;
+      var most = work.length ? WIDE : bar.x - 1;
       var next = rowBetween(page, y, near.from - 2, near.to + 2, 0, most);
-      // After a product there may be an empty row before the difference.
-      if (!next && work.length % 2) next = rowBetween(page, ++y, near.from - 2, near.to + 2, 0, WIDE);
+      // There may be an empty row before a difference, or before a product with its minus.
+      if (!next && (work.length % 2 || isProductAt(page, near, y + 1, most))) {
+        next = rowBetween(page, ++y, near.from - 2, near.to + 2, 0, most);
+      }
       near = next;
       if (near && hasEquals(page, near)) near = null;
       if (near) work.push(near);
@@ -484,16 +557,89 @@ var StackyChecker = (function (Sheet) {
     var divisor = readNumber(page.cells, behind.y, behind.from, behind.to);
     var quotient = readNumber(page.cells, below.y, below.from, below.to);
     if (!dividend || !divisor || !quotient || divisor.value.n === 0n) return;
-    if ([beside, behind, below].some(function (row) { return hasThousands(page, row); })) return;
+    // The bar stands between the numbers, so only their outer sides matter.
+    if (isThousands(page, beside.y, beside.from - 1)) return;
+    if ([behind, below].some(function (row) { return isThousands(page, row.y, row.to + 1); })) return;
 
-    var steps = checkSteps(page, dividend, divisor, work);
+    var wrongSteps = checkSteps(page, dividend, divisor, work);
+    var proven = provenRows(page, bar, dividend, divisor, quotient, work);
     var result = compareQuotient(quotient, calculate(':', dividend.value, divisor.value));
-    if (result.state === 'unfinished' && isWithRemainder(dividend, divisor, quotient, steps.remainder)) {
+    if (result.state === 'unfinished' && isWithRemainder(dividend, divisor, quotient, proven)) {
       result = { state: 'right' };
     }
-    if (!steps.wrong.length && (result.state === 'unfinished' || (result.state === 'right' && steps.strange))) return;
+    if (!wrongSteps.length && result.state === 'right' && proven) wrongSteps = proven.wrong;
+    if (!wrongSteps.length && result.state !== 'wrong') {
+      if (result.state !== 'right' || proven === null) return;
+      // What stands right under the finished work does not belong to it.
+      var rest = work.slice(proven.rows).reduce(function (all, row) { return all.concat(rowKeys(page, row)); }, []);
+      keys = keys.filter(function (key) { return !rest.includes(key); });
+    }
     var wrong = result.state === 'wrong' ? result.wrong : [];
-    addRecord(page, keys, unique(steps.wrong.concat(wrong)), commasOf(result));
+    addRecord(page, keys, unique(wrongSteps.concat(wrong)), commasOf(result));
+  }
+
+  // Is the work under the dividend the whole division that gives this quotient? Returns { rows: how many of
+  // its rows that takes, wrong: [keys] }, or null if it is not clear: numbers that do not fit or no end.
+  // Only the numbers count, not their places or the lines: a crooked division may be right too.
+  function provenRows(page, bar, dividend, divisor, quotient, work) {
+    if (!work.length) return { rows: 0, wrong: [] };
+    var by = BigInt(divisor.whole + divisor.rest);
+    var digits = dividend.whole + dividend.rest;
+    var count = withoutZeros(quotient.whole + quotient.rest).length;
+    // One step for every digit of the quotient, from the first that is not 0.
+    var steps = [];
+    var left = 0n;
+    for (var i = 0; i < digits.length || steps.length < count; i++) {
+      var minuend = left * 10n + BigInt(digits[i] || '0');
+      left = minuend % by;
+      if (steps.length || minuend >= by) steps.push({ minuend: minuend, product: minuend - left, left: left });
+      if (!steps.length && i > digits.length + count) return null;
+    }
+    var rows = work.map(function (one, i) {
+      var row = Sheet.numberInRow(page.cells, one.y, one.from, one.to);
+      if (row && i === 0) row.to = Math.min(row.to, bar.x - 1); // the quotient may touch the first product
+      if (!row || (row.sign && (i % 2 || row.sign !== MINUS))) return null;
+      return readNumber(page.cells, row.y, row.from, row.to);
+    });
+    if (!steps.length) return null;
+    var expected = [];
+    // bad: a row that only needs as many digits as the right number, or -1. It is not bad if it is `bare`,
+    // the difference without the next digit beside it: 124 : 2 with 0 under 12 and then −4.
+    function fits(at, value, bad, bare) {
+      if (!rows[at]) return false;
+      expected[at] = String(value);
+      var number = BigInt(rows[at].whole + rows[at].rest);
+      return at === bad ? rows[at].places.length === expected[at].length && number !== bare : number === value;
+    }
+    // at: the row with the product of this step.
+    function prove(at, step, bad) {
+      if (at + 1 >= rows.length || !fits(at, steps[step].product, bad)) return null;
+      // Steps with a 0 in the quotient may be written or left out.
+      for (var next = step + 1; next < steps.length; next++) {
+        if (fits(at + 1, steps[next].minuend, bad, steps[step].left)) {
+          var end = prove(at + 2, next, bad);
+          if (end !== null) return end;
+        }
+        if (steps[next].product !== 0n) return null;
+      }
+      return fits(at + 1, left, bad) ? at + 2 : null;
+    }
+    var found = prove(0, 0, -1);
+    if (found !== null) return { rows: found, wrong: [] };
+    // All rows but one are right, and that one has as many digits as it should: it is wrong.
+    for (i = 0; i < rows.length; i++) {
+      if (prove(0, 0, i) !== rows.length) continue;
+      return { rows: 0, wrong: rows[i].places.filter(function (place, k) { return place.digit !== expected[i][k]; })
+        .map(function (place) { return place.x + ',' + rows[i].y; }) };
+    }
+    return null;
+  }
+
+  // Is there a number with a minus in row y, up to the column `most`?
+  function isProductAt(page, near, y, most) {
+    var place = rowBetween(page, y, near.from - 2, near.to, 0, most);
+    var row = place && Sheet.numberInRow(page.cells, y, place.from, place.to);
+    return Boolean(row && row.sign === MINUS && !hasEquals(page, place));
   }
 
   // Is there another vertical line next to this one in the row above or below? Then the work is out of
@@ -511,10 +657,11 @@ var StackyChecker = (function (Sheet) {
     return false;
   }
 
-  function isWithRemainder(dividend, divisor, quotient, remainder) {
-    if (remainder === null || dividend.hasComma || divisor.hasComma || quotient.hasComma) return false;
+  // proven: the steps are right up to the remainder.
+  function isWithRemainder(dividend, divisor, quotient, proven) {
+    if (!proven || !proven.rows || dividend.hasComma || divisor.hasComma || quotient.hasComma) return false;
     var left = dividend.value.n - quotient.value.n * divisor.value.n;
-    return left === remainder && left < divisor.value.n;
+    return left >= 0n && left < divisor.value.n;
   }
 
   // A quotient is written from left to right, so the beginning of the right one is unfinished.
@@ -535,6 +682,7 @@ var StackyChecker = (function (Sheet) {
       var zeros = quotient.whole.length - withoutZeros(quotient.whole).length;
       var written = withoutZeros(quotient.whole);
       var all = withoutZeros(right.whole + right.rest);
+      if (written === '0' && right.whole === '0') return { state: 'unfinished' }; // 0 before the comma
       // More digits than the answer has, and only zeros among them: the comma may be missing.
       var wrong = firstWrong(written, all, zeros);
       return wrong.length ? { state: 'wrong', wrong: wrong, comma: null } : { state: 'unfinished' };
@@ -553,13 +701,10 @@ var StackyChecker = (function (Sheet) {
 
   // The steps under the dividend: a product with a minus and a line, then the difference with the next
   // digit beside it. Only steps written exactly like that are checked.
-  // Returns { wrong: [keys], remainder: what is left after the last digit, or null, strange: does a product
-  // not fit, so that the work is not right even if the quotient is }.
+  // Returns the keys of wrong digits.
   function checkSteps(page, dividend, divisor, work) {
     var by = BigInt(divisor.whole + divisor.rest);
     var wrong = [];
-    var remainder = null;
-    var strange = false;
     // The number in the squares of a row up to column `end`, or null.
     function upTo(row, end) {
       if (row.from > end) return null;
@@ -573,9 +718,12 @@ var StackyChecker = (function (Sheet) {
       var number = readNumber(page.cells, row.y, row.from, row.to);
       if (!number) return true;
       var down = dividend.places.filter(function (place) { return place.x > end; })
-        .map(function (place) { return place.digit; }).join('') + '0';
+        .map(function (place) { return place.digit; }).join('') + '0000';
       var written = withoutZeros(number.whole + number.rest);
-      for (var i = 0; i <= down.length; i++) if (withoutZeros(left + down.slice(0, i)) === written) return true;
+      for (var i = 0; i <= down.length; i++) {
+        var right = withoutZeros(left + down.slice(0, i));
+        if (right === written || right.endsWith(number.whole + number.rest)) return true; // perhaps not finished
+      }
       return false;
     }
     var current = { y: dividend.y, from: dividend.from, to: dividend.to };
@@ -597,8 +745,7 @@ var StackyChecker = (function (Sheet) {
       }
       var left = above - below;
       var next = work[i + 1];
-      strange = left < 0n || left >= by;
-      if (!next || strange) break;
+      if (!next || left < 0n || left >= by) break;
       var nextRow = Sheet.numberInRow(page.cells, next.y, next.from, next.to);
       if (!nextRow || nextRow.sign) break;
       current = { y: nextRow.y, from: nextRow.from, to: nextRow.to };
@@ -613,9 +760,8 @@ var StackyChecker = (function (Sheet) {
         }
         break;
       }
-      if (row.to === dividend.to && current.to === row.to && i + 2 >= work.length) remainder = left;
     }
-    return { wrong: wrong, remainder: remainder, strange: strange };
+    return wrong;
   }
 
   function isLinedAnywhere(page, row) {
