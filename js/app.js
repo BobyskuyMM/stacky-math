@@ -7,6 +7,7 @@
   var L = StackyLogic;
   var S = StackySheet;
   var P = StackyPaper;
+  var K = StackyKeys;
   var LANG = 'uk';
   var T = StackyStrings[LANG];
   var $ = function (id) { return document.getElementById(id); };
@@ -15,6 +16,7 @@
   var SCALE_KEY = 'stacky-math.scale';
   var VIEW_KEY = 'stacky-math.view';
   var STEPS_KEY = 'stacky-math.steps'; // '1' or '0' once the pupil has opened or closed the list
+  var SHORTCUTS_KEY = 'stacky-math.shortcuts'; // '0' once the one-key shortcuts are switched off
   var EXAMPLE_KEY = 'stacky-math.example'; // the example with the entered digits, level settings
   var BOOK_KEY = 'stacky-math.book';
   var PAGE_KEY = 'stacky-math.page.'; // + page number
@@ -29,7 +31,14 @@
   var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
   var backTo = 'paper'; // view under the table
   var stepsChoice = ''; // the same as in STEPS_KEY, if the storage is switched off
+  var shortcuts = load(SHORTCUTS_KEY) !== '0';
   var panel = '';       // open small window: 'menu', 'level', 'keys', 'guide', 'about', 'notice' or ''
+  var returnTo = null;  // where the focus goes after the small window; null = to the work
+  var tableReturnTo = null; // the same for the table
+  var confirmReturnTo = null; // the same for the question, if the answer is no
+  var said = '';        // what the screen reader was last told
+  var sayTimer = 0;
+  var newExample = '';  // the example to read out with the next message
   var stepsPlace = 'side'; // where the list of steps opens: 'side', 'below' or 'cover' the paper
   var stepsCover = false;  // is it open in place 'cover'? There it is closed by the next key
   var knownExample = load(EXAMPLE_KEY); // what the storage is known to hold
@@ -159,12 +168,31 @@
 
   function saveScreen() { save(VIEW_KEY, JSON.stringify({ view: view, backTo: backTo, own: own })); }
 
-  function focusView() {
-    $({ paper: 'grid', own: 'own', table: 'table-grid', sheet: 'sheet-grid' }[view])
-      .focus({ preventScroll: true });
+  // The element that has the focus while the pupil writes.
+  function workArea() { return $({ paper: 'grid', own: 'own', table: 'table-grid', sheet: 'sheet-grid' }[view]); }
+
+  function focusView() { workArea().focus({ preventScroll: true }); }
+
+  // The element to come back to after a window. Only if it was reached with the keyboard: after a tap
+  // the focus goes to the work, or Enter would press the button again instead of checking the answer.
+  function focusedByKeyboard() {
+    var element = document.activeElement;
+    return element && element !== document.body && element.matches(':focus-visible') ? element : null;
   }
 
-  function toggleTable() { show(view === 'table' ? backTo : 'table'); }
+  function focusBack(element) {
+    if (element && element.isConnected && !element.disabled && element.getClientRects().length) element.focus();
+    else focusView();
+  }
+
+  function toggleTable() {
+    if (view !== 'table') {
+      tableReturnTo = focusedByKeyboard();
+      return show('table');
+    }
+    show(backTo);
+    focusBack(tableReturnTo);
+  }
 
   // Draws the current view for the current size of the work area. Entered digits are not touched.
   function drawView() {
@@ -190,14 +218,30 @@
     drawnSize = workSize();
   }
 
-  // container: the element with the .hint and .status of a view. The title is shown beside them, so
-  // a screen reader gets it together with the status.
-  function setMessage(container, hint, newStatus, title) {
-    var line = $(container).querySelector('.status');
+  // container: the element with the .hint and .status of a view.
+  function setMessage(container, hint, newStatus) {
     $(container).querySelector('.hint').textContent = newStatus ? '' : hint;
-    line.textContent = '';
-    if (newStatus && title) addElement(line, 'span', 'unseen', title + ' ');
-    line.append(newStatus || '');
+    $(container).querySelector('.status').textContent = newStatus || '';
+  }
+
+  // Signs between numbers in words: many screen readers skip them.
+  function spoken(text) {
+    return text.replace(/ ([+\u2212\u00b7:=]) /g, function (_, sign) {
+      return ' ' + T.symbols[sign === '\u00b7' ? '\u00d7' : sign] + ' ';
+    });
+  }
+
+  // Tells a screen reader the hint or the message. Both have several places on the page, some of them
+  // hidden by the list of steps or on a small screen, so they are read from one element of their own.
+  // The same text is not repeated, unless `said` was cleared because the pupil asked again.
+  function say(text) {
+    text = spoken(text);
+    if (text === said) return;
+    said = text;
+    $('announce').textContent = '';
+    clearTimeout(sayTimer);
+    // A pause, or a message with the same words would not count as new.
+    sayTimer = setTimeout(function () { $('announce').textContent = text; }, 80);
   }
 
   // extras: which of the keys "," and the borrow dot can be used now.
@@ -213,7 +257,9 @@
 
   function openPanel(name) {
     closeConfirm();
+    var from = panel ? returnTo : focusedByKeyboard(); // from the menu: back to the button of the menu
     closePanel();
+    returnTo = from;
     panel = name;
     $(name).hidden = false;
     $('open-menu').setAttribute('aria-expanded', String(name === 'menu'));
@@ -227,7 +273,8 @@
     panel = '';
     $('open-menu').setAttribute('aria-expanded', 'false');
     updateScrim();
-    focusView(); // or Enter would press the button again instead of checking the answer
+    focusBack(returnTo);
+    returnTo = null;
   }
 
   function updateScrim() {
@@ -238,7 +285,34 @@
     document.querySelector('main').inert = covered;
   }
 
+  // The open window that keeps Tab inside.
+  function openWindow() {
+    return !$('confirm').hidden ? $('confirm') : panel ? $(panel) : view === 'table' ? $('table') : null;
+  }
+
+  function moveInWindow(event) {
+    var stops = Array.from(openWindow().querySelectorAll('button, a[href], summary, [tabindex="0"]'))
+      .filter(function (element) { return !element.disabled && element.getClientRects().length; });
+    event.preventDefault();
+    stops[K.nextStop(stops.length, stops.indexOf(document.activeElement), event.shiftKey)].focus();
+  }
+
+  function updateShortcuts() {
+    $('menu-shortcuts').setAttribute('aria-checked', String(shortcuts));
+    $('menu-shortcuts').querySelector('b').textContent = shortcuts ? T.switchedOn : T.switchedOff;
+    [['open-table', 'T'], ['open-steps', 'K'], ['sheet-small', 'M'], ['sheet-check', 'P']].forEach(function (item) {
+      if (shortcuts) $(item[0]).setAttribute('aria-keyshortcuts', item[1]);
+      else $(item[0]).removeAttribute('aria-keyshortcuts');
+    });
+  }
+
   function buildPanels() {
+    onTap('menu-shortcuts', function () {
+      shortcuts = !shortcuts;
+      save(SHORTCUTS_KEY, shortcuts ? '1' : '0');
+      updateShortcuts();
+    });
+    updateShortcuts();
     function addKeys(id, rows) {
       rows.forEach(function (row) {
         addElement(addElement($(id), 'dt', ''), 'kbd', '', row[0]);
@@ -303,7 +377,7 @@
       width: width, spareCols: stepsPlace === 'side' ? 3 : 1, middle: stepsPlace !== 'side',
       above: problem.moved ? 0 : 1, below: problem.moved ? 1 : 0 // for the name of the place
     });
-    $('grid').setAttribute('aria-label', fill(T.gridLabel, { equation: equation(problem) }));
+    $('grid').setAttribute('aria-label', spoken(fill(T.gridLabel, { equation: equation(problem) })));
     problem.givens.forEach(function (given) {
       P.setText(squares[given.x + ',' + given.y], COLUMN_SIGNS[given.text] || given.text);
     });
@@ -388,8 +462,12 @@
 
   function placeName(place) { return place < 0 ? T.decimalPlaces[-place - 1] : T.places[place]; }
 
+  // In multiplication and division several rows have cells of the same kind and place.
   function cellLabel(cell, shown, comma, wrong) {
-    return [placeName(cell.place)].concat(T.cellKinds[cell.kind], shown || T.cellEmpty, comma ? T.cellComma : [],
+    var op = session.problem.op;
+    return [placeName(cell.place)].concat(T.cellKinds[cell.kind],
+      op === '*' || op === ':' ? fill(T.cellRow, { row: cell.y + 1 }) : [],
+      shown.replace(S.DOT, T.cellDot + ' ').trim() || T.cellEmpty, comma ? T.cellComma : [],
       wrong ? T.cellWrong : []).join(', ');
   }
 
@@ -431,7 +509,10 @@
     var lost = !saveExample() && L.hasWork(session);
     var progress = L.progress(session);
     var shownStatus = status || (lost ? T.notSaved : '');
-    setMessage('message', hint(), shownStatus, statusTitle);
+    setMessage('message', hint(), shownStatus);
+    say((newExample ? newExample + '. ' : '') + (statusTitle ? statusTitle.replace(/[^!]$/, '$&.') + ' ' : '') +
+      (shownStatus || hint()));
+    newExample = '';
     $('step-number').textContent = statusTitle ||
       fill(T.step, { number: Math.min(progress.now + 1, progress.stages.length), count: progress.stages.length });
     $('message').classList.toggle('good', session.solved);
@@ -570,6 +651,7 @@
 
   function start(problem) {
     session = L.createSession(problem);
+    newExample = fill(T.gridLabel, { equation: equation(problem) });
     status = '';
     show('paper');
   }
@@ -585,6 +667,7 @@
   function typeInput(input) {
     if (session.solved || tookOver()) return;
     var accepted = L.type(session, input);
+    if (!accepted) said = '';
     render(accepted ? '' : refusal(input));
   }
 
@@ -607,6 +690,7 @@
     if (session.solved) return startGenerated();
     if (tookOver()) return;
     var result = L.check(session);
+    said = '';
     if (checkStatus()) render(checkStatus(), checkTitle());
     else render(result.comma === 'missing' ? T.missingComma : T.missing, T.titleMissing);
   }
@@ -654,6 +738,9 @@
     });
     saveScreen();
     setMessage('own', T.ownHint, error);
+    if (error) said = '';
+    say(error || (own.field ? T.ownSecond : T.ownFirst) + ': ' + (own.texts[own.field] || T.cellEmpty) +
+      (own.field ? '. ' + T.operations[own.op] : ''));
     setPad(T.show, 'check', ['comma']);
   }
 
@@ -815,10 +902,19 @@
     var text = !result.checked ? T.sheetCheck.none :
       fill(result.mistakes ? T.sheetCheck.wrong : T.sheetCheck.right, { count: result.checked }) +
       (result.rest ? T.sheetCheck.rest : '');
-    sheetCheck = { cells: cells, marks: marks, text: text };
+    sheetCheck = { cells: cells, marks: marks, text: text, places: mistakePlaces(marks) };
+    said = '';
     renderSheet();
     var first = $('sheet-grid').querySelector('.wrong, .misplaced');
     if (first) P.reveal($('sheet'), first.closest('.square'));
+  }
+
+  // For a screen reader: where the "?" are. The first ones, a long list cannot be remembered.
+  function mistakePlaces(marks) {
+    return Object.keys(marks).filter(function (at) { return marks[at] === 'wrong' || marks[at] === 'misplaced'; })
+      .map(function (at) { return at.split(',').map(Number); })
+      .sort(function (a, b) { return a[1] - b[1] || a[0] - b[0]; }).slice(0, 3)
+      .map(function (xy) { return ' ' + fill(T.sheetPlace, { row: xy[1] + 1, col: xy[0] + 1 }) + '.'; }).join('');
   }
 
   // Redraws only the squares that have changed: the sheet is large.
@@ -837,15 +933,17 @@
     if (previous) {
       previous.classList.remove('active');
       previous.removeAttribute('id');
+      previous.removeAttribute('aria-label'); // it tells what was there before
     }
     var direction = sheet.rtl ? T.rightToLeft : T.leftToRight;
     var cell = sheet.cells[sheet.x + ',' + sheet.y] || {};
-    var text = T.symbols[cell.text] || cell.text || T.cellEmpty;
+    var text = T.symbols[cell.text] || cell.text || (cell.comma || cell.under || cell.left ? [] : T.cellEmpty);
     var mark = sheetMarks[sheet.x + ',' + sheet.y];
     active.classList.add('active');
     active.id = 'sheet-active';
     active.setAttribute('aria-label', fill(T.sheetSquare, {
-      row: sheet.y + 1, col: sheet.x + 1, text: [text].concat(cell.comma ? T.cellComma : [],
+      row: sheet.y + 1, col: sheet.x + 1, text: [].concat(text, cell.small ? T.cellSmall : [],
+        cell.comma ? T.cellComma : [], cell.under ? T.cellUnder : [], cell.left ? T.cellLeft : [],
         mark ? (mark === 'wrong' || mark === 'misplaced' ? T.cellWrong : T.cellRight) : []).join(', ')
     }));
     grid.setAttribute('aria-activedescendant', 'sheet-active');
@@ -858,8 +956,10 @@
     $('sheet-undo').disabled = !sheet.history.length;
     $('sheet-clear').disabled = S.isEmpty(sheet);
     savePage();
-    setMessage('sheet-head', sheet.small ? T.sheetSmallHint : fill(T.sheetHint, { direction: direction }),
-      newStatus || (sheetCheck ? sheetCheck.text : book.pages.some(S.isUnsaved) ? T.notSaved : ''));
+    var sheetText = sheet.small ? T.sheetSmallHint : fill(T.sheetHint, { direction: direction });
+    var shownStatus = newStatus || (sheetCheck ? sheetCheck.text : book.pages.some(S.isUnsaved) ? T.notSaved : '');
+    setMessage('sheet-head', sheetText, shownStatus);
+    say((shownStatus || sheetText) + (sheetCheck && !newStatus ? sheetCheck.places : ''));
     P.reveal($('sheet'), active);
   }
 
@@ -904,6 +1004,7 @@
     closePanel();
     if (isStale()) refreshFromStorage();
     var done = change(S.currentSheet(book), argument);
+    if (done === false) said = '';
     renderSheet(done === false ? T.sheetEdge : '');
   }
 
@@ -914,6 +1015,8 @@
   // The question stands over the work, away from the button that opened it, and "yes" does nothing
   // at first, so that a double tap cannot answer it. Any other action closes the question.
   function ask(text, action, fromPanel) {
+    closeConfirm();
+    confirmReturnTo = focusedByKeyboard();
     onConfirm = action;
     askedAt = Date.now();
     $('confirm').classList.toggle('aside', Boolean(fromPanel));
@@ -927,6 +1030,12 @@
     $('confirm').hidden = true;
     onConfirm = null;
     focusView();
+  }
+
+  // The answer "no": back to the button that asked.
+  function declineConfirm() {
+    closeConfirm();
+    focusBack(confirmReturnTo);
   }
 
   function askToClear() {
@@ -1247,7 +1356,11 @@
     closePanel();
     closeConfirm();
     focusView(); // or Enter would print again
-    if (printsSheet() && S.isEmpty(S.currentSheet(book))) return setMessage('sheet-head', '', T.printEmpty);
+    if (printsSheet() && S.isEmpty(S.currentSheet(book))) {
+      said = '';
+      setMessage('sheet-head', '', T.printEmpty);
+      return say(T.printEmpty);
+    }
     preparePrint();
     window.print();
   }
@@ -1349,7 +1462,7 @@
   };
 
   function act(name, argument) {
-    if (name === 'escape' && !$('confirm').hidden) return closeConfirm();
+    if (name === 'escape' && !$('confirm').hidden) return declineConfirm();
     if (name === 'escape' && panel) return closePanel();
     closeConfirm();
     closePanel();
@@ -1357,7 +1470,7 @@
     ACTIONS[view][name](argument);
   }
 
-  // Keys that only a blank sheet has; all its other letters do nothing.
+  // Keys that only a blank sheet has.
   function sheetActionFor(event) {
     var key = event.key;
     // The numpad key gives a comma or a dot depending on the system; here it is the decimal comma.
@@ -1365,45 +1478,53 @@
     if (symbol) return function () { act('digit', symbol); };
     if (key === '_') return function () { onSheet(S.underline); };
     if (key === '|' || key === '\\') return function () { onSheet(S.toggleBar); };
-    if (event.code === 'KeyM' || ['m', '\u043c'].includes(key.toLowerCase())) {
-      return function () { onSheet(S.toggleSmall); };
-    }
-    // P, or the first letter of the word on the button.
-    if (event.code === 'KeyP' || ['p', '\u043f'].includes(key.toLowerCase())) return checkSheet;
     if (key === ' ') return function () { onSheet(S.skip); };
     if (key === 'PageUp') return function () { openNextPage(-1); };
     if (key === 'PageDown') return function () { openNextPage(1); };
     return null;
   }
 
+  var SHORTCUTS = {
+    table: toggleTable,
+    steps: toggleSteps,
+    small: function () { onSheet(S.toggleSmall); },
+    check: checkSheet,
+    bigger: function () { changeScale(1); },
+    smaller: function () { changeScale(-1); }
+  };
+
   function actionFor(event) {
+    return writingActionFor(event) || (shortcuts && SHORTCUTS[K.shortcut(event.key, event.code, view)]) || null;
+  }
+
+  function writingActionFor(event) {
     var key = event.key;
     if (/^[0-9]$/.test(key)) return function () { act('digit', key); };
     if (key === 'Backspace') return function () { act('backspace'); };
     if (key === 'Delete') return function () { act('remove'); };
     if (key === 'Enter') return function () { act('main'); };
     if (key === 'Escape') return function () { act('escape'); };
-    // The T key, in any layout, or the letter itself (Latin or Cyrillic).
-    if (event.code === 'KeyT' || ['t', '\u0442'].includes(key.toLowerCase())) return toggleTable;
     if (view === 'sheet') return sheetActionFor(event);
-    if (view === 'paper' && (event.code === 'KeyK' || ['k', '\u043a'].includes(key.toLowerCase()))) {
-      return function () { closePanel(); toggleSteps(); };
-    }
     if (view === 'own' && OP_KEYS[key]) return function () { chooseOwnOp(OP_KEYS[key]); };
     if (view === 'own' && DOT_KEYS.concat(COMMA_KEYS).includes(key)) return function () { act('digit', ','); };
     if (view === 'paper' && COMMA_KEYS.includes(key)) return function () { act('digit', ','); };
     if (view === 'paper' && (DOT_KEYS.includes(key) || (key === '/' && session.problem.op === '-'))) {
       return function () { act('digit', '.'); };
     }
-    if (OP_KEYS[key] === '+') return function () { changeScale(1); };
-    if (OP_KEYS[key] === '-') return function () { changeScale(-1); };
     if (key === ' ') return function () {}; // only stops the page from scrolling
     return null;
   }
 
   document.addEventListener('keydown', function (event) {
-    // While reading, the browser scrolls and opens sections; no key may write in the work below.
-    if ((panel === 'guide' || panel === 'about') && event.key !== 'Escape') return;
+    var onButton = (event.key === 'Enter' || event.key === ' ') && event.target.closest('button');
+    if (event.key === 'Tab' && openWindow() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      return moveInWindow(event);
+    }
+    // In a window the keys belong to it: the browser scrolls and presses buttons, nothing is written below.
+    if (panel && event.key !== 'Escape') {
+      if (onButton && event.repeat) event.preventDefault(); // see below
+      return;
+    }
     // Ctrl+Z or Cmd+Z, also with the Ukrainian letter on that key.
     if (view === 'sheet' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
         ['z', '\u044f'].includes(event.key.toLowerCase())) {
@@ -1423,11 +1544,12 @@
       return;
     }
     // Enter and Space keep their normal meaning on a focused button.
-    if ((event.key === 'Enter' || event.key === ' ') && event.target.closest('button')) {
+    if (onButton) {
       // A key still held down must not answer a question that has just opened.
       if (event.repeat) event.preventDefault();
       return;
     }
+    if (!K.isAllowed(event.key, shortcuts, workArea().contains(document.activeElement))) return;
     var action = actionFor(event);
     if (!action) return;
     event.preventDefault();
@@ -1521,7 +1643,6 @@
     tool('right', T.writeRight, fill(T.direction, { direction: T.leftToRight }), function () { setDirection(false); }, 'sign mark way');
     tool('enter', T.newLine, T.newLineLabel, function () { onSheet(S.newLine); }, 'sign mark');
     tool('check', T.check, T.check, checkSheet, 'sign mark');
-    $('sheet-check').setAttribute('aria-keyshortcuts', 'P');
     onTap('sheet-undo', function () { onSheet(S.undo); });
     onTap('sheet-clear', askToClear);
     keepFocus('sheet-pad');
@@ -1538,7 +1659,7 @@
     });
     onTap('tab-add', addPage);
     onTap('tab-close', askToClosePage);
-    onTap('confirm-no', closeConfirm);
+    onTap('confirm-no', declineConfirm);
     onTap('confirm-yes', function () {
       if (Date.now() - askedAt < 400) return; // the second half of a double tap
       var action = onConfirm;
@@ -1548,6 +1669,10 @@
     keepFocus('tabs');
     window.addEventListener('storage', function (event) {
       if (event.key === EXAMPLE_KEY) refreshExample();
+      if (event.key === SHORTCUTS_KEY) {
+        shortcuts = event.newValue !== '0';
+        updateShortcuts();
+      }
       if (event.key === BOOK_KEY || (event.key && event.key.startsWith(PAGE_KEY))) refreshFromStorage();
     });
     document.addEventListener('visibilitychange', function () {
@@ -1582,6 +1707,19 @@
       }).dataset.places = places;
   }
 
+  function changeLevel(button, inPanel, change) {
+    var back = returnTo;
+    replaceExample(function () {
+      change();
+      updateSettings();
+      startGenerated();
+      if (!inPanel) return;
+      openPanel('level'); // several settings can be changed one after another
+      returnTo = back;
+      button.focus();
+    }, inPanel);
+  }
+
   var choices = [];
 
   // A row of buttons for one setting. The new example is for the new setting, so nothing changes
@@ -1589,14 +1727,7 @@
   function buildChoice(id, name, options, inPanel) {
     options.forEach(function (option) {
       var button = addButton($(id), option.text, option.label, function () {
-        replaceExample(function () {
-          settings[name] = option.value;
-          updateSettings();
-          startGenerated();
-          if (!inPanel) return;
-          openPanel('level'); // several settings can be changed one after another
-          button.focus();
-        }, inPanel);
+        changeLevel(button, inPanel, function () { settings[name] = option.value; });
       });
       choices.push({ button: button, name: name, value: option.value });
     });
@@ -1616,13 +1747,7 @@
     L.TOPICS.forEach(function (topic) {
       var name = T.topicNames[topic.id];
       var button = addButton($('topics'), name, fill(T.topicLabel, { grade: T.grades[topic.grade], topic: name }), function () {
-        replaceExample(function () {
-          Object.assign(settings, topic.settings);
-          updateSettings();
-          startGenerated();
-          openPanel('level');
-          button.focus();
-        }, true);
+        changeLevel(button, true, function () { Object.assign(settings, topic.settings); });
       });
       button.dataset.topic = topic.id;
     });

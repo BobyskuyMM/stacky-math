@@ -34,6 +34,7 @@
     <symbol id="i-left" viewBox="0 0 24 24"><path d="M20 12H4M10 6l-6 6 6 6"/></symbol>
     <symbol id="i-enter" viewBox="0 0 24 24"><path d="M20 5v8H5M10 8l-5 5 5 5"/></symbol>
     <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.2h8"/></symbol>
+    <symbol id="i-letter" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><text x="12" y="16.5" font-size="13">T</text></symbol>
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4 16v4h16v-4"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M4 16v4h16v-4"/></symbol>
     <symbol id="i-guide" viewBox="0 0 24 24"><path d="M12 6.5C9.5 4.8 6.5 4.5 3.5 5v13.5c3-.5 6-.2 8.5 1.5 2.5-1.7 5.5-2 8.5-1.5V5c-3-.5-6-.2-8.5 1.5zM12 6.5V20"/></symbol>
@@ -53,7 +54,7 @@
     <div id="views" role="group" data-t-label="views">
       <button type="button" id="open-paper"><svg><use href="#i-example"/></svg><span data-t="example"></span></button>
       <button type="button" id="open-sheet"><svg><use href="#i-sheet"/></svg><span class="wide" data-t="sheet"></span><span class="narrow" data-t="sheetShort"></span></button>
-      <button type="button" id="open-table" aria-keyshortcuts="T"><svg><use href="#i-table"/></svg><span class="wide" data-t="table"></span><span class="narrow" data-t="tableShort"></span></button>
+      <button type="button" id="open-table"><svg><use href="#i-table"/></svg><span class="wide" data-t="table"></span><span class="narrow" data-t="tableShort"></span></button>
     </div>
     <div id="tools">
       <button type="button" id="print-work" data-t-label="printLabel"><svg><use href="#i-print"/></svg><span data-t="print"></span></button>
@@ -82,7 +83,7 @@
         <button type="button" id="own-back" data-t-label="close"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="head" id="sheet-head" hidden>
-        <div class="title"><h2 id="sheet-title"></h2><p class="hint"></p><p class="status" role="status"></p></div>
+        <div class="title"><h2 id="sheet-title"></h2><p class="hint"></p><p class="status"></p></div>
         <button type="button" id="sheet-undo" data-t-label="undoLabel"><svg><use href="#i-undo"/></svg><span data-t="undo"></span></button>
         <button type="button" id="sheet-clear" data-t-label="clear"><svg><use href="#i-clear"/></svg><span data-t="clear"></span></button>
         <button type="button" id="tab-close" data-t-label="pageClose"><svg><use href="#i-close"/></svg></button>
@@ -93,14 +94,14 @@
           <div id="grid" class="grid" role="grid" tabindex="0"></div>
         </div>
         <div id="place" aria-hidden="true"></div>
-        <div id="own" role="group" data-t-label="ownTitle" tabindex="0" hidden>
+        <div id="own" role="group" data-t-label="ownTitle" aria-describedby="own-hint" tabindex="0" hidden>
           <div class="own-row">
             <button type="button" id="own-a" class="number" tabindex="-1"></button>
             <div class="choice signs" id="own-op" role="group" data-t-label="operation"></div>
             <button type="button" id="own-b" class="number" tabindex="-1"></button>
           </div>
           <div class="choice" id="own-places" role="group" data-t-label="ownPlaces"><span data-t="ownPlaces"></span></div>
-          <div class="message"><p class="hint"></p><p class="status" role="status"></p></div>
+          <div class="message"><p class="hint" id="own-hint"></p><p class="status"></p></div>
           <button type="button" id="own-show" class="go" data-t="showLong"></button>
         </div>
         <div id="sheet" class="paper" hidden>
@@ -120,9 +121,9 @@
         <div id="message" class="message">
           <b id="step-number"></b>
           <p class="hint"></p>
-          <p class="status" role="status"></p>
+          <p class="status"></p>
         </div>
-        <button type="button" id="open-steps" aria-controls="steps" aria-keyshortcuts="K"><svg><use href="#i-steps"/></svg><span data-t="steps"></span></button>
+        <button type="button" id="open-steps" aria-controls="steps"><svg><use href="#i-steps"/></svg><span data-t="steps"></span></button>
       </div>
       <section id="steps" aria-labelledby="steps-title" hidden>
         <div class="bar"><h3 id="steps-title" data-t="steps"></h3><button type="button" id="close-steps" data-t-label="stepsClose"><svg><use href="#i-close"/></svg></button></div>
@@ -145,6 +146,9 @@
     <div id="sheet-pad" class="pad" role="group" data-t-label="sheetPad" hidden></div>
   </main>
 
+  <!-- What a screen reader is told: the hint, messages, the result of the check. See say() in app.js. -->
+  <p id="announce" class="unseen" role="status"></p>
+
   <!-- Windows over the page; one at a time, see openPanel in app.js. -->
   <div id="scrim" hidden></div>
   <div id="menu" class="pop" role="dialog" data-t-label="more" hidden>
@@ -153,6 +157,7 @@
     <div class="menu-row" role="group" data-t-label="size"><span data-t="size"></span><span class="sizes"><button type="button" class="smaller" data-t-label="smaller">A−</button><button type="button" class="bigger" data-t-label="bigger">A+</button></span></div>
     <button type="button" id="menu-print"><svg><use href="#i-print"/></svg><span data-t="printLabel"></span></button>
     <button type="button" id="menu-keys"><svg><use href="#i-keys"/></svg><span data-t="keys"></span></button>
+    <button type="button" id="menu-shortcuts" role="switch"><svg><use href="#i-letter"/></svg><span data-t="shortcuts"></span><b aria-hidden="true"></b></button>
     <button type="button" id="menu-save"><svg><use href="#i-save"/></svg><span data-t="backupSave"></span></button>
     <button type="button" id="menu-open"><svg><use href="#i-open"/></svg><span data-t="backupOpen"></span></button>
     <button type="button" id="menu-guide"><svg><use href="#i-guide"/></svg><span data-t="guide"></span></button>
@@ -214,6 +219,7 @@
   <script src="js/checker.js"></script>
   <script src="js/paper.js"></script>
   <script src="js/print.js"></script>
+  <script src="js/keys.js"></script>
   <script src="js/backup.js"></script>
   <script src="js/offline.js"></script>
   <script src="js/app.js"></script>

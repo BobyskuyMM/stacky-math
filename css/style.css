@@ -17,6 +17,7 @@
   --page: #ffffff;
   --page-under: #dfe7e3; /* the next page of the notebook */
   --line: #c3d7ea;
+  --cell-edge: #658878;  /* 3:1 on all backgrounds of a cell */
   --margin: #dd6a62;
   --ink: #1a2420;
   --pen: #1f43b0;
@@ -62,6 +63,7 @@ h2, h3 { font: 600 22px/1.15 var(--serif); }
 svg { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 text { fill: currentColor; stroke: none; font-weight: 700; text-anchor: middle; }
 #icons { display: none; }
+#announce { top: 0; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 button {
@@ -119,6 +121,9 @@ main {
 }
 .tabs button[aria-pressed="true"] { background: var(--page); color: var(--desk); }
 #tab-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+/* Inside the tab: the list cuts off what is around it. */
+.tabs button:focus-visible { outline-offset: -6px; }
+.tabs button[aria-pressed="true"]:focus-visible { outline-color: var(--pen); }
 #tab-list::-webkit-scrollbar { display: none; }
 
 #page {
@@ -161,7 +166,7 @@ main {
   -webkit-user-select: none;
   touch-action: manipulation;
 }
-.paper:has(.grid:focus-visible) { box-shadow: inset 0 0 0 2px var(--pen); }
+.paper:has(.grid:focus-visible) { outline: 2px solid var(--pen); outline-offset: -2px; } /* a shadow would be under the squares */
 .grid:focus-visible { outline: none; }
 .row { display: contents; }
 .square {
@@ -173,6 +178,8 @@ main {
   border-width: 0 1px 1px 0;
 }
 .editable { background: var(--soft); color: var(--pen); cursor: pointer; }
+/* Exactly over the lines of the paper around the cell. */
+.editable::before { content: ""; position: absolute; inset: -1px; border: 1px solid var(--cell-edge); pointer-events: none; }
 .carry, .number-mark { font-size: .62em; }
 .related { background: var(--related); }
 
@@ -214,7 +221,7 @@ main {
 .misplaced::after { top: calc(-.9 * var(--size)); right: calc(50% - var(--size) / 2); }
 .active { background: var(--active); box-shadow: inset 0 0 0 3px var(--ink); z-index: 2; }
 .solved .editable { color: var(--good); }
-.solved .faded > span, .comma.extra { opacity: .35; }
+.solved .faded > span, .comma.extra { opacity: .84; } /* paler, but still 4.5:1 */
 
 /* The name of the place, pointing at the active column. */
 #place {
@@ -322,6 +329,7 @@ main {
 /* ---- Own example ---- */
 #own { position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 20px; padding: 16px; }
 #own:focus-visible { outline: none; }
+#own:focus-visible .number.active { outline: 3px solid var(--pen); outline-offset: 2px; }
 .own-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px; }
 .choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .choice button { min-width: 52px; min-height: 48px; background: var(--soft); }
@@ -390,6 +398,8 @@ main {
 #menu > button { justify-content: flex-start; padding: 0 12px; white-space: normal; text-align: left; }
 #menu .menu-row { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 12px; }
 #menu .sizes button { min-width: 52px; min-height: 44px; padding: 0; background: var(--soft); }
+#menu-shortcuts span { flex: 1; }
+#menu-shortcuts b { color: var(--muted); }
 #version { padding: 10px 12px 4px; color: var(--muted); font-size: 14px; }
 #open-menu { position: relative; }
 #open-menu.update::after { content: ""; position: absolute; top: 5px; right: 5px; width: 11px; height: 11px; border-radius: 50%; background: var(--yellow); }
