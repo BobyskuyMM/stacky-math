@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stacky Math</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- Text comes from js/strings.js: data-t = content, data-t-label = aria-label. -->
+  <header>
+    <h1>Stacky Math</h1>
+    <div class="choice signs" id="choice-op" role="group" data-t-label="operation"></div>
+    <button type="button" id="new" data-t="newProblem"></button>
+    <button type="button" id="open-own" data-t="own"></button>
+    <button type="button" id="open-table" data-t="table" aria-keyshortcuts="T"></button>
+    <button type="button" id="open-level" data-t="level" aria-expanded="false" aria-controls="level"></button>
+    <div class="choice" role="group" data-t-label="size">
+      <button type="button" id="smaller" data-t-label="smaller">A−</button>
+      <button type="button" id="bigger" data-t-label="bigger">A+</button>
+    </div>
+
+    <div id="level" role="group" data-t-label="level" hidden>
+      <div class="choice" id="choice-digits" role="group" aria-labelledby="digits-label"><span id="digits-label"></span></div>
+      <div class="choice" id="choice-second" role="group" data-t-label="digitsSecond"><span data-t="digitsSecond"></span></div>
+      <div class="choice" id="choice-regroup" role="group" data-t-label="regroup"><span data-t="regroup"></span></div>
+      <div class="choice" id="choice-remainder" role="group" data-t-label="remainder"><span data-t="remainder"></span></div>
+      <p data-t="keysHelp"></p>
+    </div>
+  </header>
+
+  <main>
+    <div id="work">
+      <div id="paper" class="paper">
+        <div id="grid" class="grid" role="grid" tabindex="0"></div>
+      </div>
+      <div id="own" role="group" data-t-label="ownTitle" tabindex="0" hidden>
+        <h2 data-t="ownTitle"></h2>
+        <div class="own-row">
+          <button type="button" id="own-a" class="number" tabindex="-1"></button>
+          <div class="choice signs" id="own-op" role="group" data-t-label="operation"></div>
+          <button type="button" id="own-b" class="number" tabindex="-1"></button>
+        </div>
+        <button type="button" id="own-back" data-t="ownBack"></button>
+      </div>
+      <div id="table" class="paper" hidden>
+        <div id="table-grid" class="grid" role="grid" tabindex="0" data-t-label="tableLabel"></div>
+      </div>
+    </div>
+    <div id="message">
+      <p id="hint"></p>
+      <p id="status" role="status"></p>
+    </div>
+    <div id="pad" role="group" data-t-label="pad">
+      <button type="button" id="dot" class="digit" data-t-label="dot">•</button>
+      <button type="button" id="erase" data-t="erase"></button>
+      <button type="button" id="check"></button>
+    </div>
+  </main>
+
+  <script src="js/strings.js"></script>
+  <script src="js/logic.js"></script>
+  <script src="js/paper.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

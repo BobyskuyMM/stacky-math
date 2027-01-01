@@ -1,0 +1,247 @@
+/* One screen without page scrolling: a compact bar on top, squared paper in all the space that is
+   left, message and digit pad below it (portrait) or beside it (landscape). paper.js picks the
+   square size; paper that does not fit scrolls inside itself.
+   Yellow + thick frame = active cell, pale blue = squares to look at, dashed frame + "?" = look again.
+   Nothing moves or fades on purpose; put any future motion behind prefers-reduced-motion. */
+:root {
+  --ink: #10203a;
+  --muted: #44536b;
+  --paper: #ffffff;
+  --bg: #eef2f9;
+  --line: #c3d3ea;
+  --blue: #1a4fa3;
+  --related: #d9e8fd;
+  --editable: #fffbe9;
+  --active: #ffe169;
+  --wrong: #a13a00;
+  --wrong-bg: #fff0e3;
+  --good: #0c6234;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+p { margin: 0; }
+
+body {
+  margin: 0;
+  padding: 8px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent; /* it would tint the highlighted cell */
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  min-height: 46px;
+  padding: 4px 12px;
+  border: 2px solid var(--blue);
+  border-radius: 10px;
+  background: var(--paper);
+  cursor: pointer;
+  touch-action: manipulation; /* no double-tap zoom; pinch zoom still works */
+}
+/* Only with a real mouse: on touch screens hover would stick after a tap. */
+@media (hover: hover) { button:hover { background: var(--related); } }
+button[aria-pressed="true"], #check { background: var(--blue); color: #fff; font-weight: 600; }
+button:active { background: var(--active); color: var(--ink); }
+button:disabled { opacity: .35; cursor: default; background: var(--paper); }
+:focus-visible { outline: 4px solid var(--ink); outline-offset: 2px; }
+
+/* ---- Top bar ---- */
+header { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+h1 { margin: 0 auto 0 4px; font-size: 21px; }
+.choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.choice button { min-width: 46px; }
+.signs button { padding: 0; font-size: 26px; font-weight: 600; line-height: 1; }
+#open-own { background: var(--active); font-weight: 600; }
+#open-own[aria-pressed="true"] { background: var(--blue); }
+#bigger { font-size: 21px; font-weight: 600; }
+#smaller { font-size: 15px; font-weight: 600; }
+
+#level {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(100%, 440px);
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+  background: var(--paper);
+  border: 2px solid var(--blue);
+  border-radius: 12px;
+}
+#level .choice span { flex: 1 1 180px; }
+#level p { color: var(--muted); font-size: 15px; }
+
+/* ---- Work area ---- */
+main {
+  flex: 1;
+  display: grid;
+  grid-template: minmax(180px, 1fr) auto auto / minmax(0, 1fr);
+  grid-template-areas: "work" "message" "pad";
+  gap: 8px 14px;
+}
+#work { grid-area: work; position: relative; }
+#work > * { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+.paper { display: flex; padding: 4px; } /* padding: PADDING in paper.js */
+.grid {
+  flex: none;
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), var(--square));
+  grid-auto-rows: var(--square);
+  background: var(--paper);
+  border: solid var(--line);
+  border-width: 1px 0 0 1px;
+  font-size: calc(var(--square) * .7);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+.grid:focus-visible { outline: 2px solid var(--blue); outline-offset: 0; }
+.row { display: contents; }
+.square {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: solid var(--line);
+  border-width: 0 1px 1px 0;
+}
+.carry, .borrow { font-size: .66em; color: var(--blue); }
+.editable { background: var(--editable); cursor: pointer; }
+.related { background: var(--related); }
+
+/* Written lines lie exactly on the lines of the paper. */
+.line { position: absolute; z-index: 1; background: var(--ink); }
+.line.under { left: 0; right: -1px; bottom: -3px; height: 5px; }
+.line.right { top: 0; bottom: -1px; right: -3px; width: 5px; }
+
+.wrong { background: var(--wrong-bg); color: var(--wrong); outline: 3px dashed var(--wrong); outline-offset: -5px; }
+.wrong::after {
+  --size: min(20px, calc(var(--square) * .4));
+  content: "?";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: var(--wrong);
+  color: #fff;
+  font-size: calc(var(--size) * .75);
+  line-height: var(--size);
+  text-align: center;
+}
+.active { background: var(--active); box-shadow: 0 0 0 3px var(--ink); z-index: 2; }
+.solved .editable { color: var(--good); }
+.solved .faded { opacity: .35; }
+
+/* ---- Multiplication table ---- */
+#table-grid { font-size: calc(var(--square) * .46); }
+#table-grid .square { cursor: pointer; }
+.header { color: var(--blue); font-weight: 800; background: var(--bg); }
+.header.related { background: var(--related); }
+.header.chosen { background: var(--blue); color: #fff; }
+.header.active { background: var(--active); color: var(--ink); }
+
+/* ---- Own example ---- */
+#own {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 20px;
+  padding: 12px;
+  background: var(--paper);
+  border: 2px solid var(--blue);
+  border-radius: 12px;
+}
+#own:focus-visible { outline: none; }
+#own h2 { margin: 0; font-size: 24px; }
+.own-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px; }
+.number { width: 5.2em; min-height: 76px; padding: 4px; font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.number[aria-pressed] { background: var(--paper); color: var(--ink); box-shadow: none; }
+.number.active { background: var(--active); box-shadow: 0 0 0 3px var(--ink); }
+#own-op button { min-width: 56px; min-height: 56px; }
+#own-back { min-height: 56px; min-width: 140px; }
+
+#message {
+  grid-area: message;
+  height: 2.7em;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  font-size: 19px;
+  font-weight: 600;
+}
+#status.good { color: var(--good); }
+
+/* ---- Digit pad ---- */
+#pad {
+  grid-area: pad;
+  justify-self: center;
+  width: 100%;
+  max-width: 640px;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 8px;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#pad button { min-height: 60px; padding: 0; grid-column: span 5; }
+#pad .digit { grid-column: span 2; font-size: 30px; font-weight: 600; }
+#dot:not([hidden]) + #erase { grid-column: span 3; }
+
+@media (min-width: 640px) and (orientation: landscape) {
+  main {
+    grid-template: minmax(180px, 1fr) auto / minmax(0, 1fr) clamp(220px, 27vw, 300px);
+    grid-template-areas: "work message" "work pad";
+  }
+  #message { height: auto; }
+  #pad { grid-template-columns: repeat(3, 1fr); }
+  #pad button { min-height: min(72px, 11vh); grid-column: span 2; }
+  #pad .digit, #dot:not([hidden]) + #erase { grid-column: span 1; }
+  #pad #check { grid-column: 1 / -1; }
+}
+/* The message needs room above the pad. */
+@media (min-width: 640px) and (max-height: 560px) and (orientation: landscape) {
+  main { grid-template-rows: minmax(90px, 1fr) auto; }
+  #message { font-size: 15px; }
+  #pad button { min-height: 44px; }
+}
+
+@media (max-width: 999px) { h1 { position: absolute; clip-path: inset(50%); } }
+
+/* Keeps the bar on one line on a tablet in portrait. */
+@media (min-width: 740px) and (max-width: 860px) {
+  header { gap: 6px; font-size: 16px; }
+  header > button { padding: 4px 6px; }
+  header > .choice { gap: 4px; }
+  header > .choice button { min-width: 44px; }
+}
+
+@media (max-width: 560px) {
+  body { font-size: 15px; }
+  header { gap: 6px; }
+  header button { padding: 4px 8px; }
+  #message { font-size: 16px; }
+  #pad button { min-height: 52px; }
+  .number { min-height: 60px; font-size: 32px; }
+  #own { gap: 10px; }
+}
