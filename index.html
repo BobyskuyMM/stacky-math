@@ -12,8 +12,9 @@
   <header>
     <h1>Stacky Math</h1>
     <div class="choice signs" id="choice-op" role="group" data-t-label="operation"></div>
-    <button type="button" id="new" data-t="newProblem"></button>
+    <button type="button" id="new"><span class="wide" data-t="newProblem"></span><span class="narrow" data-t="newShort"></span></button>
     <button type="button" id="open-own" data-t="own"></button>
+    <button type="button" id="open-sheet"><span class="wide" data-t="sheet"></span><span class="narrow" data-t="sheetShort"></span></button>
     <button type="button" id="open-table" data-t="table" aria-keyshortcuts="T"></button>
     <button type="button" id="open-level" data-t="level" aria-expanded="false" aria-controls="level"></button>
     <div class="choice" role="group" data-t-label="size">
@@ -27,6 +28,7 @@
       <div class="choice" id="choice-regroup" role="group" data-t-label="regroup"><span data-t="regroup"></span></div>
       <div class="choice" id="choice-remainder" role="group" data-t-label="remainder"><span data-t="remainder"></span></div>
       <p data-t="keysHelp"></p>
+      <p data-t="sheetKeysHelp"></p>
     </div>
   </header>
 
@@ -47,6 +49,21 @@
       <div id="table" class="paper" hidden>
         <div id="table-grid" class="grid" role="grid" tabindex="0" data-t-label="tableLabel"></div>
       </div>
+      <div id="sheet" hidden>
+        <div id="tabs" role="group" data-t-label="pages">
+          <div id="tab-list"></div>
+          <button type="button" id="tab-add" data-t-label="pageAdd">+</button>
+          <button type="button" id="tab-close" data-t-label="pageClose">✕</button>
+        </div>
+        <div id="sheet-paper" class="paper">
+          <div id="sheet-grid" class="grid" role="grid" tabindex="0" data-t-label="sheet"></div>
+        </div>
+        <div id="confirm" role="alertdialog" aria-labelledby="confirm-text" hidden>
+          <p id="confirm-text"></p>
+          <button type="button" id="confirm-no" data-t="confirmNo"></button>
+          <button type="button" id="confirm-yes" data-t="confirmYes"></button>
+        </div>
+      </div>
     </div>
     <div id="message">
       <p id="hint"></p>
@@ -57,10 +74,12 @@
       <button type="button" id="erase" data-t="erase"></button>
       <button type="button" id="check"></button>
     </div>
+    <div id="sheet-pad" role="group" data-t-label="sheetPad" hidden></div>
   </main>
 
   <script src="js/strings.js"></script>
   <script src="js/logic.js"></script>
+  <script src="js/sheet.js"></script>
   <script src="js/paper.js"></script>
   <script src="js/app.js"></script>
 </body>

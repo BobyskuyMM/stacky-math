@@ -313,6 +313,20 @@ test('wrong cells are fixed by retyping, without retyping the rest', () => {
   assert.ok(L.check(s).solved);
 });
 
+test('erasing a wrong digit before retyping it does not lead to a skipped mark', () => {
+  for (const erase of [L.backspace, L.erase]) {
+    const s = L.createSession(L.createProblem('+', 57, 68));
+    typeAll(s, '4');
+    L.move(s, 'down');
+    typeAll(s, '21');
+    assert.deepEqual(L.check(s).wrong, ['r0']);
+    erase(s);
+    typeAll(s, '5');
+    assert.equal(s.active, 'r0');
+    assert.ok(L.check(s).solved);
+  }
+});
+
 test('check on an unfinished example reports and selects the first empty cell', () => {
   const s = L.createSession(L.createProblem('+', 12, 13));
   typeAll(s, '5');

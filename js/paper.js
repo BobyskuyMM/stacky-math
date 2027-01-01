@@ -11,8 +11,9 @@ var StackyPaper = (function () {
   var PADDING = 4;        // room for the frame of a cell at the edge, same as in style.css
   var SCROLLBAR = 16;
 
-  // spec: { rows, cols, minAuto, scale }. The content is fitted to the free space, but not below
-  // minAuto; then it is scaled. If it no longer fits, the paper scrolls inside itself.
+  // spec: { rows, cols, minAuto, scale, fill }. The content is fitted to the free space, but not
+  // below minAuto; then it is scaled. If it no longer fits, the paper scrolls inside itself.
+  // With `fill` the content always covers the free space, so there are no squares around it.
   function measure(scroller, spec) {
     var w = scroller.offsetWidth - 2 * PADDING - 1; // 1px for the outer line
     var h = scroller.offsetHeight - 2 * PADDING - 1;
@@ -20,6 +21,7 @@ var StackyPaper = (function () {
     if (fit < spec.minAuto) fit = Math.min(w / spec.cols, h / spec.rows, spec.minAuto);
     var square = Math.min(Math.max(fit, spec.minAuto), MAX_AUTO) * spec.scale;
     square = Math.floor(Math.min(Math.max(square, MIN_SQUARE), MAX_SQUARE));
+    if (spec.fill) square = Math.max(square, Math.ceil(w / spec.cols), Math.ceil(h / spec.rows));
     var tall = spec.rows * square > h;
     var wide = spec.cols * square > w;
     return {
@@ -72,11 +74,15 @@ var StackyPaper = (function () {
     square.querySelector('span').textContent = text;
   }
 
-  // side: 'under' or 'right'
+  // side: 'under', 'right' or 'left'
   function addLine(square, side) {
     var line = document.createElement('i');
     line.className = 'line ' + side;
     square.appendChild(line);
+  }
+
+  function clearLines(square) {
+    square.querySelectorAll('.line').forEach(function (line) { line.remove(); });
   }
 
   // Scrolls only the paper, and only as far as needed to see the square and a bit around it.
@@ -91,5 +97,5 @@ var StackyPaper = (function () {
       Math.max(0, box.bottom + marginY - view.bottom);
   }
 
-  return { draw: draw, setText: setText, addLine: addLine, reveal: reveal };
+  return { draw: draw, setText: setText, addLine: addLine, clearLines: clearLines, reveal: reveal };
 })();

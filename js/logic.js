@@ -310,7 +310,12 @@ var StackyLogic = (function () {
   // ---- Session ----
 
   function createSession(problem) {
-    return { problem: problem, values: {}, wrong: {}, active: problem.steps[0], solved: false };
+    return {
+      problem: problem, values: {},
+      wrong: {},  // cells marked by the last check
+      erased: {}, // marked cells that were erased and wait for a new digit
+      active: problem.steps[0], solved: false
+    };
   }
 
   // Place of the active cell in the writing order; a mark that is not needed sits between steps.
@@ -342,8 +347,9 @@ var StackyLogic = (function () {
       return false;
     }
     session.values[session.active] = input;
-    var fixed = session.wrong[session.active];
+    var fixed = session.wrong[session.active] || session.erased[session.active];
     delete session.wrong[session.active];
+    delete session.erased[session.active];
     // After the last mistake is fixed, do not move to a mark that was skipped on purpose.
     var done = fixed && !session.problem.steps.some(function (key) {
       var optional = session.problem.cells[key].optional;
@@ -356,6 +362,7 @@ var StackyLogic = (function () {
   function erase(session) {
     if (session.solved) return;
     delete session.values[session.active];
+    if (session.wrong[session.active]) session.erased[session.active] = true;
     delete session.wrong[session.active];
   }
 
@@ -401,6 +408,7 @@ var StackyLogic = (function () {
     var wrong = [];
     var missing = [];
     session.wrong = {};
+    session.erased = {};
     var extraMarks = Object.keys(problem.cells).filter(function (key) { return problem.cells[key].then; });
     problem.steps.concat(extraMarks).forEach(function (key) {
       var cell = problem.cells[key];

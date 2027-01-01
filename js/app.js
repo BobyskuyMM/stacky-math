@@ -1,9 +1,11 @@
-// DOM layer: three views in the work area (the example, the own-example form, the multiplication
-// table), the settings and the digit pad. Maps keys and taps to StackyLogic calls.
+// DOM layer: four views in the work area (the example, the own-example form, the multiplication
+// table, the blank sheets), the settings and the pads. Maps keys and taps to StackyLogic and
+// StackySheet calls.
 (function () {
   'use strict';
 
   var L = StackyLogic;
+  var S = StackySheet;
   var P = StackyPaper;
   var LANG = 'uk';
   var T = StackyStrings[LANG];
@@ -11,18 +13,58 @@
 
   var SCALES = [0.5, 0.6, 0.7, 0.85, 1, 1.2, 1.4, 1.7, 2];
   var SCALE_KEY = 'stacky-math.scale';
+  var VIEW_KEY = 'stacky-math.view';
+  var BOOK_KEY = 'stacky-math.book';
+  var PAGE_KEY = 'stacky-math.page.'; // + page number
   var COLUMN_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00d7', ':': ':' };
   var LINE_SIGNS = { '+': '+', '-': '\u2212', '*': '\u00b7', ':': ':' };
 
   var settings = { op: '+', digits: 2, second: 1, regroup: true, remainder: false };
   var scale = loadScale();
-  var view = 'paper';   // 'paper' | 'own' | 'table'
+  var view = 'paper';   // 'paper' | 'own' | 'table' | 'sheet'
   var backTo = 'paper'; // view to return to from the table
   var session;
   var status = '';
   var squares = {};     // "x,y" -> element of the example
   var own = { op: '+', texts: ['', ''], field: 0 };
   var table = { row: 0, col: 0, squares: {} }; // 0, 0 = nothing chosen; 0 in one = whole line
+
+  var book = S.parseBook(load(BOOK_KEY), loadPage, storedPages());
+  var sheetSquares = {}; // "x,y" -> element of the blank sheet
+  var sheetDrawn = {};   // "x,y" -> cell as it is on the screen
+  var onConfirm = null;  // what to do after "yes"
+
+  // Storage can be switched off or full: then everything works until the page is closed.
+  function load(key) {
+    try { return localStorage.getItem(key); } catch (error) { return null; }
+  }
+
+  // Returns false if the text could not be saved.
+  function save(key, text) {
+    try {
+      localStorage.setItem(key, text);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function forget(key) {
+    try { localStorage.removeItem(key); } catch (error) { /* see above */ }
+  }
+
+  function loadPage(number) { return load(PAGE_KEY + number); }
+
+  // Numbers of all saved pages, also of those that are missing in the list of pages.
+  function storedPages() {
+    try {
+      return Object.keys(localStorage).map(function (key) {
+        return key.startsWith(PAGE_KEY) ? Number(key.slice(PAGE_KEY.length)) : 0;
+      }).filter(Boolean).sort(function (a, b) { return a - b; });
+    } catch (error) {
+      return [];
+    }
+  }
 
   function fill(text, values) {
     return text.replace(/\{(\w+)\}/g, function (_, name) { return values[name]; });
@@ -41,16 +83,23 @@
   function show(name) {
     if (name === 'table' && view !== 'table') backTo = view;
     view = name;
-    ['paper', 'own', 'table'].forEach(function (id) { $(id).hidden = id !== name; });
+    ['paper', 'own', 'table', 'sheet'].forEach(function (id) { $(id).hidden = id !== name; });
+    $('pad').hidden = name === 'sheet';
+    $('sheet-pad').hidden = name !== 'sheet';
+    document.body.classList.toggle('on-sheet', name === 'sheet');
+    $('open-sheet').setAttribute('aria-pressed', String(name === 'sheet'));
     $('open-own').setAttribute('aria-pressed', String(name === 'own'));
     $('open-table').setAttribute('aria-pressed', String(name === 'table'));
+    if (name === 'paper' || name === 'sheet') save(VIEW_KEY, name);
     closeLevel();
+    closeConfirm();
     drawView();
     focusView();
   }
 
   function focusView() {
-    $({ paper: 'grid', own: 'own', table: 'table-grid' }[view]).focus({ preventScroll: true });
+    $({ paper: 'grid', own: 'own', table: 'table-grid', sheet: 'sheet-grid' }[view])
+      .focus({ preventScroll: true });
   }
 
   function toggleTable() { show(view === 'table' ? backTo : 'table'); }
@@ -63,6 +112,10 @@
     } else if (view === 'table') {
       drawTable();
       renderTable();
+    } else if (view === 'sheet') {
+      drawSheet();
+      renderTabs();
+      renderSheet();
     } else {
       renderOwn('');
     }
@@ -299,22 +352,199 @@
     }
   }
 
+  // ---- Blank sheets ----
+
+  function drawSheet() {
+    var scroller = $('sheet-paper');
+    sheetSquares = P.draw(scroller, {
+      rows: S.ROWS, cols: S.COLS, scale: scale, fill: true,
+      minAuto: scroller.offsetWidth < 450 ? 44 : 64
+    });
+    Object.keys(sheetSquares).forEach(function (at) { sheetSquares[at].dataset.at = at; });
+    sheetDrawn = {};
+  }
+
+  function drawSheetCell(at, cell) {
+    var square = sheetSquares[at];
+    P.setText(square, cell ? cell.text || '' : '');
+    P.clearLines(square);
+    if (cell && cell.under) P.addLine(square, 'under');
+    if (cell && cell.left) P.addLine(square, 'left');
+    square.classList.toggle('small', Boolean(cell && cell.small));
+  }
+
+  // Redraws only the squares that have changed: the sheet is large.
+  function renderSheet(newStatus) {
+    var sheet = S.currentSheet(book);
+    Object.keys(Object.assign({}, sheetDrawn, sheet.cells)).forEach(function (at) {
+      if (sheetDrawn[at] !== sheet.cells[at]) drawSheetCell(at, sheet.cells[at]);
+    });
+    sheetDrawn = sheet.cells;
+
+    var grid = $('sheet-grid');
+    var active = sheetSquares[sheet.x + ',' + sheet.y];
+    var previous = grid.querySelector('.active');
+    if (previous) {
+      previous.classList.remove('active');
+      previous.removeAttribute('id');
+    }
+    var direction = sheet.rtl ? T.rightToLeft : T.leftToRight;
+    var text = (sheet.cells[sheet.x + ',' + sheet.y] || {}).text;
+    active.classList.add('active');
+    active.id = 'sheet-active';
+    active.setAttribute('aria-label', fill(T.sheetSquare, {
+      row: sheet.y + 1, col: sheet.x + 1, text: T.symbols[text] || text || T.cellEmpty
+    }));
+    grid.setAttribute('aria-activedescendant', 'sheet-active');
+    grid.classList.toggle('rtl', sheet.rtl);
+
+    $('sheet-direction').textContent = sheet.rtl ? T.writeLeft : T.writeRight;
+    $('sheet-direction').setAttribute('aria-label', fill(T.direction, { direction: direction }));
+    $('sheet-small').setAttribute('aria-pressed', String(sheet.small));
+    $('sheet-undo').disabled = !sheet.history.length;
+    $('sheet-clear').disabled = S.isEmpty(sheet);
+    savePage();
+    setMessage(sheet.small ? T.sheetSmallHint : fill(T.sheetHint, { direction: direction }),
+      newStatus || (book.pages.some(S.isUnsaved) ? T.notSaved : ''));
+    P.reveal($('sheet-paper'), active);
+  }
+
+  // Saves only what was written here. Moving the cursor or resizing must not save, or a window
+  // that was left open would put its old copy over newer work.
+  function savePage() {
+    var page = S.currentPage(book);
+    if (!S.isUnsaved(page)) return;
+    var text = S.serialize(page.sheet);
+    if (!save(PAGE_KEY + page.number, text)) return;
+    page.text = text;
+    page.saved = page.sheet.cells;
+  }
+
+  function saveBook() {
+    var text = S.serializeBook(book);
+    if (save(BOOK_KEY, text)) book.text = text;
+  }
+
+  // Has another window changed the list of pages or the open page?
+  function isStale() {
+    var page = S.currentPage(book);
+    var list = load(BOOK_KEY);
+    var text = loadPage(page.number);
+    return (list !== null && list !== book.text) || (text !== null && text !== page.text);
+  }
+
+  function refreshBook() { S.refreshBook(book, load(BOOK_KEY), loadPage, storedPages()); }
+
+  // Another window has saved something, or this one was asleep and may have missed it.
+  function refreshFromStorage() {
+    refreshBook();
+    closeConfirm(); // the question may be about content that has changed
+    if (view !== 'sheet') return;
+    renderTabs();
+    renderSheet();
+  }
+
+  // Runs one StackySheet function on the current sheet.
+  function onSheet(change, argument) {
+    closeConfirm();
+    if (isStale()) refreshFromStorage();
+    var done = change(S.currentSheet(book), argument);
+    renderSheet(done === false ? T.sheetEdge : '');
+  }
+
+  function setDirection(rtl) {
+    if (S.currentSheet(book).rtl !== rtl) onSheet(S.toggleDirection);
+  }
+
+  // The question stands over the sheet, away from the button that opened it, so that a double tap
+  // cannot answer it. Any other action on the sheet closes it.
+  function ask(text, action) {
+    onConfirm = action;
+    $('confirm-text').textContent = text;
+    $('confirm').hidden = false;
+    $('confirm-no').focus();
+  }
+
+  function closeConfirm() {
+    if ($('confirm').hidden) return;
+    $('confirm').hidden = true;
+    onConfirm = null;
+    focusView();
+  }
+
+  function askToClear() {
+    closeLevel();
+    ask(T.confirmClear, function () { onSheet(S.clear); });
+  }
+
+  function renderTabs() {
+    var list = $('tab-list');
+    list.textContent = '';
+    book.pages.forEach(function (page, index) {
+      var current = index === book.current;
+      var tab = addButton(list, String(page.number), fill(T.page, { number: page.number }), function () {
+        openPage(page.number);
+      });
+      tab.setAttribute('aria-pressed', String(current));
+      if (current) tab.scrollIntoView({ block: 'nearest' });
+    });
+    $('tab-add').disabled = book.pages.length >= S.MAX_PAGES;
+    $('tab-close').disabled = book.pages.length === 1;
+  }
+
+  // After a page was opened, added or removed.
+  function pagesChanged() {
+    closeConfirm();
+    closeLevel();
+    saveBook();
+    renderTabs();
+    renderSheet();
+    focusView();
+  }
+
+  function openPage(number) {
+    refreshBook();
+    S.openPage(book, book.pages.findIndex(function (page) { return page.number === number; }));
+    pagesChanged();
+  }
+
+  function openNextPage(step) {
+    var page = book.pages[book.current + step];
+    if (page) openPage(page.number);
+  }
+
+  function addPage() {
+    refreshBook();
+    S.addPage(book, storedPages());
+    pagesChanged();
+  }
+
+  function closePage() {
+    if (isStale()) return refreshFromStorage(); // look at the new content before closing it
+    var removed = S.closePage(book);
+    if (removed) forget(PAGE_KEY + removed.number);
+    pagesChanged();
+  }
+
+  function askToClosePage() {
+    if (isStale()) refreshFromStorage();
+    if (S.isEmpty(S.currentSheet(book))) return closePage();
+    closeLevel();
+    ask(fill(T.confirmClose, { number: S.currentPage(book).number }), closePage);
+  }
+
   // ---- Size ----
 
   function loadScale() {
-    try {
-      var saved = Number(localStorage.getItem(SCALE_KEY));
-      return SCALES.includes(saved) ? saved : 1;
-    } catch (error) { // storage can be switched off
-      return 1;
-    }
+    var saved = Number(load(SCALE_KEY));
+    return SCALES.includes(saved) ? saved : 1;
   }
 
   function changeScale(step) {
     var next = SCALES[SCALES.indexOf(scale) + step];
     if (!next) return;
     scale = next;
-    try { localStorage.setItem(SCALE_KEY, String(scale)); } catch (error) { /* works until reload */ }
+    save(SCALE_KEY, String(scale));
     updateScaleButtons();
     if (view !== 'own') drawView();
   }
@@ -334,6 +564,14 @@
     '+': '+', '=': '+', '-': '-', '\u2212': '-',
     '*': '*', '\u00d7': '*', 'x': '*', 'X': '*', '\u0445': '*', '\u0425': '*',
     ':': ':', '/': ':', '\u00f7': ':'
+  };
+
+  // What the keys write on a blank sheet, in Latin and Ukrainian layouts.
+  var SHEET_KEYS = {
+    '+': '+', '-': '\u2212', '\u2212': '\u2212', '=': '=', '(': '(', ')': ')',
+    '*': '\u00d7', '\u00d7': '\u00d7', 'x': '\u00d7', 'X': '\u00d7', '\u0445': '\u00d7', '\u0425': '\u00d7',
+    ':': ':', '/': ':', '\u00f7': ':',
+    ',': ',', '\u0431': ',', '\u0411': ',', '.': S.DOT, '\u044e': S.DOT, '\u042e': S.DOT
   };
 
   // Each view has its own actions; keys without an action are left to the browser.
@@ -365,12 +603,37 @@
       remove: function () {},
       main: toggleTable,
       escape: toggleTable
+    },
+    sheet: {
+      digit: function (symbol) { onSheet(S.write, symbol); },
+      arrow: function (direction) { onSheet(S.move, direction); },
+      backspace: function () { onSheet(S.backspace); },
+      remove: function () { onSheet(S.erase); },
+      main: function () { onSheet(S.newLine); },
+      escape: function () { closeLevel(); closeConfirm(); }
     }
   };
 
   function act(name, argument) {
     if (name !== 'escape') closeLevel();
     ACTIONS[view][name](argument);
+  }
+
+  // Keys that only a blank sheet has; all its other letters do nothing.
+  function sheetActionFor(event) {
+    var key = event.key;
+    // The numpad key gives a comma or a dot depending on the system; here it is the decimal comma.
+    var symbol = event.code === 'NumpadDecimal' ? ',' : SHEET_KEYS[key];
+    if (symbol) return function () { act('digit', symbol); };
+    if (key === '_') return function () { onSheet(S.underline); };
+    if (key === '|' || key === '\\') return function () { onSheet(S.toggleBar); };
+    if (event.code === 'KeyM' || ['m', '\u043c'].includes(key.toLowerCase())) {
+      return function () { onSheet(S.toggleSmall); };
+    }
+    if (key === ' ') return function () { onSheet(S.skip); };
+    if (key === 'PageUp') return function () { openNextPage(-1); };
+    if (key === 'PageDown') return function () { openNextPage(1); };
+    return null;
   }
 
   function actionFor(event) {
@@ -382,6 +645,7 @@
     if (key === 'Escape') return function () { act('escape'); };
     // The T key, in any layout, or the letter itself (Latin or Cyrillic).
     if (event.code === 'KeyT' || ['t', '\u0442'].includes(key.toLowerCase())) return toggleTable;
+    if (view === 'sheet') return sheetActionFor(event);
     if (view === 'own' && OP_KEYS[key]) return function () { chooseOwnOp(OP_KEYS[key]); };
     if (view === 'paper' && DOT_KEYS.includes(key)) return function () { act('digit', '.'); };
     if (OP_KEYS[key] === '+') return function () { changeScale(1); };
@@ -391,7 +655,19 @@
   }
 
   document.addEventListener('keydown', function (event) {
+    // Ctrl+Z or Cmd+Z, also with the Ukrainian letter on that key.
+    if (view === 'sheet' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+        ['z', '\u044f'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      onSheet(S.undo);
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (view === 'sheet' && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      setDirection(event.key === 'ArrowLeft');
+      return;
+    }
     if (ARROWS[event.key]) {
       event.preventDefault();
       act('arrow', ARROWS[event.key]);
@@ -438,6 +714,65 @@
     onTap('erase', function () { act('backspace'); });
     onTap('check', function () { act('main'); });
     keepFocus('pad');
+  }
+
+  // The pad of the blank sheet. In portrait the buttons go in this order; `place` is the position
+  // in landscape, where signs stand next to the digits like on a calculator.
+  function buildSheetPad() {
+    var pad = $('sheet-pad');
+    var places = ['1', '2', '3', '+', '4', '5', '6', '\u2212', '7', '8', '9', '\u00d7', '0', ',', '=', ':',
+      '(', ')', S.DOT, 'small', 'underline', 'bar', 'undo', 'erase', 'direction', 'clear', 'enter'];
+
+    function add(name, text, label, action, className) {
+      var button = addButton(pad, text, label, function () {
+        closeLevel();
+        action();
+      });
+      button.className = className || '';
+      button.style.setProperty('--place', places.indexOf(name));
+      return button;
+    }
+    function tool(name, text, label, action, className) {
+      add(name, text, label, action, 'tool ' + (className || '')).id = 'sheet-' + name;
+    }
+
+    ('1234567890+\u2212\u00d7:=,()' + S.DOT).split('').forEach(function (symbol) {
+      add(symbol, symbol, T.symbols[symbol], function () { onSheet(S.write, symbol); }).tabIndex = -1;
+    });
+    tool('small', T.small, T.smallLabel, function () { onSheet(S.toggleSmall); });
+    tool('underline', '', T.underline, function () { onSheet(S.underline); }, 'icon');
+    tool('bar', '', T.bar, function () { onSheet(S.toggleBar); }, 'icon');
+    tool('direction', '', '', function () { onSheet(S.toggleDirection); }, 'double');
+    tool('undo', T.undo, T.undoLabel, function () { onSheet(S.undo); });
+    tool('erase', '\u232b', T.eraseSquare, function () { onSheet(S.backspace); }, 'sign');
+    tool('clear', T.clear, '', askToClear, 'double');
+    tool('enter', T.newLine, T.newLineLabel, function () { onSheet(S.newLine); }, 'double');
+    keepFocus('sheet-pad');
+  }
+
+  function buildSheet() {
+    buildSheetPad();
+    $('sheet-grid').addEventListener('click', function (event) {
+      var square = event.target.closest('.square');
+      if (!square) return;
+      var at = square.dataset.at.split(',');
+      onSheet(function (sheet) { S.select(sheet, Number(at[0]), Number(at[1])); });
+    });
+    onTap('tab-add', addPage);
+    onTap('tab-close', askToClosePage);
+    onTap('confirm-no', closeConfirm);
+    onTap('confirm-yes', function () {
+      var action = onConfirm;
+      closeConfirm();
+      action();
+    });
+    keepFocus('tabs');
+    window.addEventListener('storage', function (event) {
+      if (event.key === BOOK_KEY || (event.key && event.key.startsWith(PAGE_KEY))) refreshFromStorage();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && isStale()) refreshFromStorage();
+    });
   }
 
   function buildOwn() {
@@ -519,6 +854,7 @@
 
     onTap('new', startGenerated);
     onTap('open-own', function () { if (view === 'own') show('paper'); else openOwn(); });
+    onTap('open-sheet', function () { show(view === 'sheet' ? 'paper' : 'sheet'); });
     onTap('open-table', toggleTable);
     onTap('open-level', function () { if ($('level').hidden) openLevel(); else closeLevel(); });
     onTap('smaller', function () { changeScale(-1); focusView(); });
@@ -544,8 +880,11 @@
   translatePage();
   buildPad();
   buildOwn();
+  buildSheet();
   buildSettings();
+  var lastView = load(VIEW_KEY);
   startGenerated();
+  if (lastView === 'sheet') show('sheet'); // after a reload the child finds the sheet as it was
 
   // Rotation, window resize, browser zoom: same view and same digits, new paper. Scrollbars do
   // not change the outer size, so drawing cannot trigger itself again.
